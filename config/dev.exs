@@ -4,9 +4,6 @@ config :broodwar, Broodwar.Repo,
   database: Path.expand("../broodwar_dev.db", __DIR__),
   pool_size: 5,
   busy_timeout: 15_000,
-  # Take the write lock when a transaction starts: a read that later tries
-  # to write fails at once with "Database busy" and no timeout helps.
-  default_transaction_mode: :immediate,
   stacktrace: true,
   show_sensitive_data_on_connection_error: true
 

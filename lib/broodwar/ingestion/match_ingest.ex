@@ -331,7 +331,23 @@ defmodule Broodwar.Ingestion.MatchIngest do
 
   # -- Series --
 
-  defp upsert(m, source) do
+  # A transaction that reads and then writes fails at once with "Database
+  # busy" if another connection (Oban) wrote in between; no busy timeout
+  # covers that case. The series is simply tried again.
+  @busy_retries 3
+
+  defp upsert(m, source, attempt \\ 1) do
+    case do_upsert(m, source) do
+      {:error, "Database busy" <> _} when attempt < @busy_retries ->
+        Process.sleep(200 * attempt)
+        upsert(m, source, attempt + 1)
+
+      result ->
+        result
+    end
+  end
+
+  defp do_upsert(m, source) do
     Repo.transaction(fn ->
       with {:ok, pa} <- resolve(m.opponent1, source.canonical),
            {:ok, pb} <- resolve(m.opponent2, source.canonical),

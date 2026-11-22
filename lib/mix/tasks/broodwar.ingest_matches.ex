@@ -59,8 +59,8 @@ defmodule Mix.Tasks.Broodwar.IngestMatches do
     Enum.each(s.skipped, &Mix.shell().info("    skipped #{&1.key}: #{&1.reason}"))
     Enum.each(s.failed, &Mix.shell().error("    failed #{&1.key}: #{&1.reason}"))
 
-    if s.transclusions != [] do
-      Mix.shell().info("  transcluded pages (not ingested): #{Enum.join(s.transclusions, ", ")}")
+    if s.subpages != [] do
+      Mix.shell().info("  result pages ingested with it: #{Enum.join(s.subpages, ", ")}")
     end
   end
 end

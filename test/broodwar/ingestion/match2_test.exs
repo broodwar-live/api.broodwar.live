@@ -226,6 +226,90 @@ defmodule Broodwar.Ingestion.Match2Test do
       assert [%{key: "P_M1", reason: :unsupported_opponent}] = result.skipped
     end
 
+    test "parse_page/1 keeps the stated score when map winners contradict the declared winner" do
+      result =
+        page("""
+        {{Bracket|id=F
+        |R1M1={{Match|winner=2
+          |opponent1={{SoloOpponent|name=JangBi|race=P|score=1}}
+          |opponent2={{SoloOpponent|name=Bisu|race=P|score=3|win=1}}
+          |map1={{Map|map=Athena 2|winner=2}}
+          |map2={{Map|map=Destination|winner=1}}
+          |map3={{Map|map=Byzantium 2|winner=1}}
+          |map4={{Map|map=Medusa|winner=1}}}}
+        }}
+        """)
+
+      assert [m] = result.matches
+      assert {m.winner, m.score1, m.score2} == {2, 1, 3}
+      assert length(m.games) == 4
+      assert Enum.all?(m.games, & &1.inferred)
+    end
+
+    test "parse_page/1 skips a series whose winner contradicts both maps and score" do
+      result =
+        page("""
+        {{Bracket|id=F
+        |R1M1={{Match|winner=2
+          |opponent1={{SoloOpponent|name=A|score=2}}
+          |opponent2={{SoloOpponent|name=B|score=0}}
+          |map1={{Map|map=X|winner=1}}
+          |map2={{Map|map=Y|winner=1}}}}
+        }}
+        """)
+
+      assert result.matches == []
+      assert [%{key: "F_R1M1", reason: :contradictory_result}] = result.skipped
+    end
+
+    test "parse_page/1 skips a score-only series whose declared winner lost on score" do
+      result =
+        page("""
+        {{Bracket|id=F
+        |R1M1={{Match|winner=1|opponent1={{SoloOpponent|name=A|score=0}}|opponent2={{SoloOpponent|name=B|score=2}}}}
+        }}
+        """)
+
+      assert result.matches == []
+      assert [%{reason: :contradictory_result}] = result.skipped
+    end
+
+    test "parse_page/1 reads 1v1Opponent as a solo opponent" do
+      result =
+        page("""
+        {{Matchlist|id=G
+        |M1={{Match|opponent1={{1v1Opponent|p1=Marwin}}|opponent2={{1v1Opponent|p1=Cryoc}}|map1={{Map|map=Aztec|winner=1}}}}
+        }}
+        """)
+
+      assert result.skipped == []
+      assert [%{key: "G_M1"}] = result.matches
+    end
+
+    test "parse_page/1 lists tab links in order" do
+      result =
+        page("""
+        {{tabs static|name1=Overview|link1=2007 Daum OSL|name2=Ro16|link2=2007_Daum_OSL/Ro16|name3=Bracket|link3=2007 Daum OSL/Elimination Bracket|This=1}}
+        """)
+
+      assert result.tabs == [
+               "2007 Daum OSL",
+               "2007 Daum OSL/Ro16",
+               "2007 Daum OSL/Elimination Bracket"
+             ]
+    end
+
+    test "parse_page/2 dates undated matches from the given start date when there is no infobox" do
+      text = """
+      {{Matchlist|id=S
+      |M1={{Match|opponent1={{1Opponent|A}}|opponent2={{1Opponent|B}}|map1={{Map|map=X|winner=1}}}}
+      }}
+      """
+
+      assert [%{played_at: ~U[2007-05-04 00:00:00Z], date_precision: "tournament"}] =
+               Match2.parse_page(text, start_date: ~D[2007-05-04]).matches
+    end
+
     test "parse_page/1 ignores matches inside HTML comments" do
       result =
         page("""

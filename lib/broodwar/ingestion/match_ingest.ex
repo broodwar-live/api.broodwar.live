@@ -35,23 +35,68 @@ defmodule Broodwar.Ingestion.MatchIngest do
           deleted: non_neg_integer(),
           skipped: [map()],
           failed: [map()],
-          transclusions: [String.t()]
+          transclusions: [String.t()],
+          subpages: [String.t()],
+          start_date: Date.t() | nil
         }
 
-  @doc "Fetches `title` from Liquipedia and ingests it."
-  @spec ingest_page(String.t()) :: {:ok, summary()} | {:error, term()}
-  def ingest_page(title) do
-    with {:ok, page} <- Liquipedia.get_page_revision(title) do
-      ingest_wikitext(page.title, page.revision_id, page.content)
+  # Sub-pages linked from the tab bar that never hold results.
+  @non_result_tabs ["statistics", "maps", "vods", "information"]
+
+  @doc """
+  Fetches `title` from Liquipedia and ingests it, followed by the result
+  pages it transcludes or links from its tab bar (older OSL/MSL seasons
+  keep every round on its own page). Returns one summary per page, the
+  overview first.
+
+  Sub-page series belong to the overview's tournament and keep the
+  sub-page as their source. A sub-page that does not exist is skipped; any
+  other fetch error stops the page, as it would for the overview.
+  """
+  @spec ingest_page(String.t(), keyword()) :: {:ok, [summary()]} | {:error, term()}
+  def ingest_page(title, opts \\ []) do
+    fetch = Keyword.get(opts, :fetch, &Liquipedia.get_page_revision/1)
+
+    with {:ok, page} <- fetch.(title),
+         {:ok, summary} <- ingest_wikitext(page.title, page.revision_id, page.content) do
+      parent = [tournament_page: page.title, start_date: summary.start_date]
+
+      summary.subpages
+      |> Enum.reduce_while({:ok, [summary]}, &ingest_subpage(&1, &2, fetch, parent))
+      |> case do
+        {:ok, summaries} -> {:ok, Enum.reverse(summaries)}
+        error -> error
+      end
     end
   end
 
-  @doc "Ingests already-fetched wikitext (used by tests and `ingest_page/1`)."
-  @spec ingest_wikitext(String.t(), integer(), String.t()) :: {:ok, summary()}
-  def ingest_wikitext(title, revision_id, wikitext) do
-    parsed = Match2.parse_page(wikitext)
-    tournament = ensure_tournament(title, parsed.infobox)
+  defp ingest_subpage(title, {:ok, acc}, fetch, parent) do
+    case fetch.(title) do
+      {:ok, p} ->
+        {:ok, summary} = ingest_wikitext(p.title, p.revision_id, p.content, parent)
+        {:cont, {:ok, [summary | acc]}}
+
+      {:error, :page_not_found} ->
+        {:cont, {:ok, acc}}
+
+      {:error, reason} ->
+        {:halt, {:error, reason}}
+    end
+  end
+
+  @doc """
+  Ingests already-fetched wikitext (used by tests and `ingest_page/2`).
+
+  For a sub-page pass `tournament_page:` (the overview page that owns the
+  tournament) and `start_date:` (its infobox start date, the last-resort
+  date for undated series).
+  """
+  @spec ingest_wikitext(String.t(), integer(), String.t(), keyword()) :: {:ok, summary()}
+  def ingest_wikitext(title, revision_id, wikitext, opts \\ []) do
+    parsed = Match2.parse_page(wikitext, start_date: opts[:start_date])
+    tournament = ensure_tournament(opts[:tournament_page] || title, parsed.infobox)
     source = %{page: title, revision_id: revision_id, tournament_id: tournament && tournament.id}
+    parsed = drop_duplicates(parsed, title, tournament)
 
     results = Enum.map(parsed.matches, &{&1, upsert(&1, source)})
 
@@ -80,8 +125,75 @@ defmodule Broodwar.Ingestion.MatchIngest do
        deleted: deleted,
        skipped: Enum.map(parsed.skipped, &%{key: &1.key, reason: describe(&1.reason)}),
        failed: failed,
-       transclusions: parsed.transclusions
+       transclusions: parsed.transclusions,
+       subpages: result_subpages(title, parsed.tabs, parsed.transclusions),
+       start_date: parsed.infobox[:start_date]
      }}
+  end
+
+  # The part of `tab` below this page, or nil if it belongs elsewhere.
+  # Renamed pages keep tab links under their old, shorter title
+  # ("2010 Korean Air OSL/…" on "2010 Korean Air OSL Season 1"), so a
+  # top-level page also owns sub-pages of a title it starts with.
+  defp own_subpage(tab, own, prefix) do
+    if String.starts_with?(tab, prefix),
+      do: String.replace_prefix(tab, prefix, ""),
+      else: renamed_subpage(tab, own)
+  end
+
+  defp renamed_subpage(tab, own) do
+    with [base, rest] <- String.split(tab, "/", parts: 2),
+         false <- String.contains?(own, "/"),
+         true <- String.length(base) >= 8 and String.starts_with?(own, base) do
+      rest
+    else
+      _ -> nil
+    end
+  end
+
+  # A bracket shown on the overview and again on a sub-page has the same
+  # Match2 ids on both. Keep the copy that was ingested first.
+  defp drop_duplicates(parsed, _title, nil), do: parsed
+
+  defp drop_duplicates(parsed, title, tournament) do
+    elsewhere =
+      Repo.all(
+        from m in Match,
+          where: m.tournament_id == ^tournament.id and m.source_page != ^title,
+          select: m.source_match_id
+      )
+      |> MapSet.new()
+
+    %{
+      parsed
+      | matches: Enum.reject(parsed.matches, &MapSet.member?(elsewhere, &1.key)),
+        skipped: Enum.reject(parsed.skipped, &MapSet.member?(elsewhere, &1.key))
+    }
+  end
+
+  # Pages that hold this tournament's results: tab links below this page
+  # (minus the ones that only hold statistics) and every page transcluded
+  # into it, whose content is literally part of this page.
+  defp result_subpages(title, tabs, transclusions) do
+    own = String.downcase(title)
+    prefix = own <> "/"
+
+    linked =
+      Enum.filter(tabs, fn tab ->
+        tab = String.downcase(tab)
+
+        case own_subpage(tab, own, prefix) do
+          nil -> false
+          rest -> not Enum.any?(@non_result_tabs, &String.contains?(rest, &1))
+        end
+      end)
+
+    transcluded =
+      transclusions
+      |> Enum.map(&(&1 |> String.replace("_", " ") |> String.trim()))
+      |> Enum.reject(&(String.contains?(&1, ":") or String.downcase(&1) == own))
+
+    Enum.uniq_by(linked ++ transcluded, &String.downcase/1)
   end
 
   @doc """

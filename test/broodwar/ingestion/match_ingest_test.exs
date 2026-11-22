@@ -139,4 +139,81 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
     assert Repo.all(from g in Game, where: g.match_id == ^final.id, select: g.race_a)
            |> Enum.uniq() == ["Z"]
   end
+
+  describe "ingest_page/2 with result sub-pages" do
+    @overview """
+    {{tabs static|name1=Overview|link1=2007 Daum OSL|name2=Ro16|link2=2007 Daum OSL/Ro16|name3=Gone|link3=2007 Daum OSL/Gone|name4=Stats|link4=2007 Daum OSL/Tournament Statistics|name5=Other|link5=2007 EVER OSL}}
+    {{Infobox league|name=2007 Daum OSL|sdate=2007-05-04}}
+    {{Bracket|id=BR
+    |R1M1={{Match|opponent1={{1Opponent|GGPlay}}|opponent2={{1Opponent|Iris}}|map1={{Map|map=X|winner=1}}}}
+    }}
+    """
+
+    @ro16 """
+    {{Matchlist|id=GA
+    |M1={{Match|opponent1={{1Opponent|GGPlay}}|opponent2={{1Opponent|Stork}}|map1={{Map|map=X|winner=1}}}}
+    }}
+    {{Bracket|id=BR
+    |R1M1={{Match|opponent1={{1Opponent|GGPlay}}|opponent2={{1Opponent|Iris}}|map1={{Map|map=X|winner=1}}}}
+    }}
+    """
+
+    defp fetch(pages) do
+      fn title ->
+        send(self(), {:fetched, title})
+
+        case pages[title] do
+          nil -> {:error, :page_not_found}
+          text -> {:ok, %{title: title, revision_id: 7, content: text}}
+        end
+      end
+    end
+
+    test "ingests linked result sub-pages under the overview's tournament" do
+      pages = %{"2007 Daum OSL" => @overview, "2007 Daum OSL/Ro16" => @ro16}
+
+      assert {:ok, [overview, ro16]} =
+               MatchIngest.ingest_page("2007 Daum OSL", fetch: fetch(pages))
+
+      assert overview.page == "2007 Daum OSL"
+      assert overview.subpages == ["2007 Daum OSL/Ro16", "2007 Daum OSL/Gone"]
+      assert ro16.page == "2007 Daum OSL/Ro16"
+
+      # Missing sub-pages are skipped; statistics tabs and other tournaments are never fetched.
+      assert_received {:fetched, "2007 Daum OSL/Gone"}
+      refute_received {:fetched, "2007 Daum OSL/Tournament Statistics"}
+      refute_received {:fetched, "2007 EVER OSL"}
+
+      assert [tournament] = Repo.all(Tournament)
+      matches = Repo.all(Match)
+      assert length(matches) == 2
+      assert Enum.all?(matches, &(&1.tournament_id == tournament.id))
+
+      sub = Enum.find(matches, &(&1.source_page == "2007 Daum OSL/Ro16"))
+      assert sub.source_match_id == "GA_M1"
+      assert sub.played_at == ~U[2007-05-04 00:00:00Z]
+      assert sub.date_precision == "tournament"
+    end
+
+    test "does not store a bracket again when a sub-page repeats it" do
+      pages = %{"2007 Daum OSL" => @overview, "2007 Daum OSL/Ro16" => @ro16}
+      {:ok, _} = MatchIngest.ingest_page("2007 Daum OSL", fetch: fetch(pages))
+      {:ok, _} = MatchIngest.ingest_page("2007 Daum OSL", fetch: fetch(pages))
+
+      assert [%{source_page: "2007 Daum OSL"}] =
+               Repo.all(from m in Match, where: m.source_match_id == "BR_R1M1")
+
+      assert Repo.aggregate(Match, :count) == 2
+    end
+
+    test "stops on a fetch error other than a missing sub-page" do
+      fetch = fn
+        "2007 Daum OSL" -> {:ok, %{title: "2007 Daum OSL", revision_id: 7, content: @overview}}
+        _ -> {:error, {:rate_limited, 60}}
+      end
+
+      assert {:error, {:rate_limited, 60}} =
+               MatchIngest.ingest_page("2007 Daum OSL", fetch: fetch)
+    end
+  end
 end

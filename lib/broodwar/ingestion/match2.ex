@@ -97,7 +97,12 @@ defmodule Broodwar.Ingestion.Match2 do
         }
 
   @doc """
-  Parses a page. Returns `%{matches, skipped, infobox, transclusions}`.
+  Parses a page. Returns `%{matches, skipped, infobox, transclusions, tabs}`.
+
+  `tabs` are the link targets of the page's `{{tabs static}}` navigation:
+  older leagues keep each round on its own sub-page and only link them
+  from the overview. `opts[:start_date]` stands in for the infobox start
+  date on such sub-pages, which have no infobox of their own.
 
   `skipped` is a list of `%{key, reason}` for matches that were found but
   not turned into results; one bad match never aborts the page.
@@ -106,9 +111,10 @@ defmodule Broodwar.Ingestion.Match2 do
           matches: [match()],
           skipped: [%{key: String.t(), reason: atom() | String.t()}],
           infobox: map(),
-          transclusions: [String.t()]
+          transclusions: [String.t()],
+          tabs: [String.t()]
         }
-  def parse_page(wikitext) do
+  def parse_page(wikitext, opts \\ []) do
     text = Wikitext.strip_comments(wikitext)
     top = Wikitext.templates(text)
     infobox = infobox(top)
@@ -125,7 +131,7 @@ defmodule Broodwar.Ingestion.Match2 do
           best_of: nil,
           date: last_date,
           stage_date: stage_date(top, headings, container.offset),
-          start_date: infobox[:start_date]
+          start_date: infobox[:start_date] || opts[:start_date]
         }
 
         stage = stage_at(headings, container.offset)
@@ -141,8 +147,26 @@ defmodule Broodwar.Ingestion.Match2 do
       matches: for({:ok, m} <- results, do: fill_races(m, races)),
       skipped: for({:skip, s} <- results, do: s),
       infobox: infobox,
-      transclusions: transclusions(text)
+      transclusions: transclusions(text),
+      tabs: tabs(top)
     }
+  end
+
+  defp tabs(templates) do
+    case Enum.find(templates, &(String.downcase(&1.name) == "tabs static")) do
+      nil ->
+        []
+
+      t ->
+        t.params
+        |> Enum.filter(fn {key, _} -> to_string(key) =~ ~r/^link\d+$/ end)
+        |> Enum.sort_by(fn {key, _} ->
+          key |> to_string() |> String.replace("link", "") |> String.to_integer()
+        end)
+        |> Enum.map(fn {_, value} -> value |> String.replace("_", " ") |> String.trim() end)
+        |> Enum.reject(&(&1 == ""))
+        |> Enum.uniq()
+    end
   end
 
   defp put_order({{:ok, m}, order}), do: {:ok, Map.put(m, :order, order)}
@@ -365,7 +389,7 @@ defmodule Broodwar.Ingestion.Match2 do
 
   # Only 1v1 opponents. Team (Proleague) and 2v2 opponents are skipped
   # rather than misread as a player named after the team.
-  @solo_opponents ~w(1opponent soloopponent)
+  @solo_opponents ~w(1opponent 1v1opponent soloopponent)
 
   defp opponent(value) do
     case Wikitext.parse_template(value) do

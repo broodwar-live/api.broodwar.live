@@ -43,9 +43,9 @@ defmodule Broodwar.Ingestion.MatchSync do
     result =
       Enum.reduce_while(pages, {:ok, []}, fn page, {:ok, acc} ->
         case MatchIngest.ingest_page(page) do
-          {:ok, summary} ->
-            log(summary)
-            {:cont, {:ok, [summary | acc]}}
+          {:ok, summaries} ->
+            Enum.each(summaries, &log/1)
+            {:cont, {:ok, Enum.reverse(summaries) ++ acc}}
 
           {:error, reason} ->
             Logger.error("[MatchSync] #{page}: #{inspect(reason)}")

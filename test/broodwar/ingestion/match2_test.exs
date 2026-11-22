@@ -226,6 +226,42 @@ defmodule Broodwar.Ingestion.Match2Test do
       assert [%{key: "P_M1", reason: :unsupported_opponent}] = result.skipped
     end
 
+    test "parse_page/1 reads 1v1Opponent as a solo opponent" do
+      result =
+        page("""
+        {{Matchlist|id=G
+        |M1={{Match|opponent1={{1v1Opponent|p1=Marwin}}|opponent2={{1v1Opponent|p1=Cryoc}}|map1={{Map|map=Aztec|winner=1}}}}
+        }}
+        """)
+
+      assert result.skipped == []
+      assert [%{key: "G_M1"}] = result.matches
+    end
+
+    test "parse_page/1 lists tab links in order" do
+      result =
+        page("""
+        {{tabs static|name1=Overview|link1=2007 Daum OSL|name2=Ro16|link2=2007_Daum_OSL/Ro16|name3=Bracket|link3=2007 Daum OSL/Elimination Bracket|This=1}}
+        """)
+
+      assert result.tabs == [
+               "2007 Daum OSL",
+               "2007 Daum OSL/Ro16",
+               "2007 Daum OSL/Elimination Bracket"
+             ]
+    end
+
+    test "parse_page/2 dates undated matches from the given start date when there is no infobox" do
+      text = """
+      {{Matchlist|id=S
+      |M1={{Match|opponent1={{1Opponent|A}}|opponent2={{1Opponent|B}}|map1={{Map|map=X|winner=1}}}}
+      }}
+      """
+
+      assert [%{played_at: ~U[2007-05-04 00:00:00Z], date_precision: "tournament"}] =
+               Match2.parse_page(text, start_date: ~D[2007-05-04]).matches
+    end
+
     test "parse_page/1 ignores matches inside HTML comments" do
       result =
         page("""

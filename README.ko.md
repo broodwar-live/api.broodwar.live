@@ -44,7 +44,7 @@
 모든 엔드포인트는 `/api` 아래에 있으며 [API 규칙](https://github.com/broodwar-live/.claude/blob/main/rules/api.md)을 따릅니다. 오류 형식은 `{"error": {"code": "NOT_FOUND", "message": "..."}}`입니다. 목록은 `?page=`, `?per_page=`를 받습니다 (기본 50, 최대 200).
 
 ```
-GET  /api/health                     # 상태 + DB 확인 (Fly 헬스체크)
+GET  /api/health                     # 상태 + DB 확인 (배포 헬스체크)
 GET  /api/players                    # ?race= &status= &search= &liquipedia_page=
 GET  /api/players/:id
 GET  /api/players/:id/matches        # 시리즈 + 세트 + 출처, 페이지네이션
@@ -128,43 +128,37 @@ mix broodwar.import_replays <dir>        # 신뢰된 일괄 가져오기 (연결
 | 환경 변수 | 용도 | 기본값 |
 |---|---|---|
 | `SECRET_KEY_BASE` | 프로덕션 필수 (`mix phx.gen.secret`) | — |
-| `DATABASE_PATH` | SQLite 파일 | `/data/broodwar.db` (prod) |
+| `DATABASE_PATH` | SQLite 파일 | `Vela.toml`에서 설정 (prod) |
 | `PHX_HOST` | 공개 호스트 | `api.broodwar.live` |
 | `ADMIN_API_KEY` | `/api/admin/*`용 Bearer 토큰. 미설정 시 관리자 라우트 비활성 | 미설정 |
-| `CLIENT_IP_HEADER` | 프록시 뒤 실제 클라이언트 IP 헤더 | `fly-client-ip` (prod) |
+| `CLIENT_IP_HEADER` | 프록시 뒤 실제 클라이언트 IP 헤더 | `cf-connecting-ip` (prod) |
 | `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | Twitch 폴링. 미설정 시 건너뜀 | 미설정 |
 | `SOOP_CLIENT_ID` / `SOOP_CATEGORY` | SOOP(아프리카TV) 폴링. 미설정 시 건너뜀 | 미설정 |
 | `STATIC_SITE_URL` | 선수 이미지 URL 기준 | `https://broodwar.live` |
 
 SOOP 참고: 기존 `openapi.afreecatv.com/broad/search` 엔드포인트는 404를 반환합니다. SOOP의 `openapi.sooplive.co.kr/broad/list`는 [developers.sooplive.co.kr](https://developers.sooplive.co.kr)에서 등록한 `client_id`와 스타크래프트 카테고리 번호가 필요합니다. 둘 다 설정되기 전까지 SOOP 폴링은 건너뜁니다. 요청 형식은 SOOP 공개 Open API를 기반으로 하며, 키 없이 검증되지 않았습니다.
 
-## 배포 (Fly.io)
+## 배포 (vela)
 
-`Dockerfile`은 NIF와 Elixir 릴리스를 빌드합니다. `fly.toml`은 `nrt`(도쿄, 한국과 가장 가까운 Fly 리전)에서 머신 한 대를 실행하며, SQLite는 `/data`에 마운트된 볼륨에 저장됩니다. 마이그레이션은 부팅 시 자동 실행됩니다.
+API는 [vela](https://github.com/raskell-io/vela)가 관리하는 리눅스 서버에서 BEAM 릴리스 하나로 실행됩니다. 구성은 `Vela.toml`에 있습니다. 릴리스는 서버에서 빌드하며(Rust NIF 포함), SQLite는 앱의 영구 데이터 디렉터리에 저장되고, 두 인스턴스가 같은 데이터베이스를 쓰지 않도록 순차 배포합니다. 마이그레이션은 부팅 시 자동으로 실행됩니다.
+
+서버 주소는 커밋하지 않습니다. 모든 명령에 `--server user@host`로 전달하세요.
 
 ```bash
-# 1. 배포 없이 앱 생성 (fly.toml 유지, broodwar-api가 사용 중이면 이름 변경)
-fly launch --no-deploy --copy-config --name broodwar-api --region nrt
+# 1. 시크릿 (최초 1회)
+vela secret set broodwar-api SECRET_KEY_BASE=... --server user@host    # mix phx.gen.secret
+vela secret set broodwar-api ADMIN_API_KEY=... --server user@host      # 선택: /api/admin/* 활성화
+vela secret set broodwar-api TWITCH_CLIENT_ID=... TWITCH_CLIENT_SECRET=... --server user@host   # 선택
+vela secret set broodwar-api SOOP_CLIENT_ID=... SOOP_CATEGORY=... --server user@host            # 선택
 
-# 2. SQLite용 볼륨 (머신 한 대만. SQLite는 공유 불가)
-fly volumes create broodwar_data --region nrt --size 1
-
-# 3. 시크릿
-fly secrets set SECRET_KEY_BASE=$(mix phx.gen.secret) ADMIN_API_KEY=$(openssl rand -hex 32)
-fly secrets set TWITCH_CLIENT_ID=... TWITCH_CLIENT_SECRET=...      # 선택
-fly secrets set SOOP_CLIENT_ID=... SOOP_CATEGORY=...               # 선택
-
-# 4. 배포 및 확인
-fly deploy
-curl https://broodwar-api.fly.dev/api/health
-
-# 5. 커스텀 도메인
-fly certs add api.broodwar.live
+# 2. 커밋된 HEAD를 배포하고 확인
+vela deploy --server user@host
+vela status --server user@host
 ```
 
-`broodwar.live`의 Cloudflare DNS에 `api` → `broodwar-api.fly.dev` `CNAME` 레코드를 **DNS only**(회색 구름)로 추가합니다. Fly가 TLS 인증서를 발급하고 `Fly-Client-IP`를 설정합니다. Cloudflare 프록시(주황 구름)를 사용하면 레이트 리미터에서 모든 클라이언트가 Cloudflare IP로 보이고, 인증서 설정이 추가로 필요합니다. 이후 `fly certs check api.broodwar.live`를 실행하세요.
+`broodwar.live`의 Cloudflare DNS에 `api` → 서버 IP `A` 레코드를 **프록시**(주황색 구름)로 추가하고, SSL 모드는 Full (strict), 영역의 Authenticated Origin Pulls를 켭니다. Cloudflare가 실제 클라이언트 IP를 `CF-Connecting-IP`로 전달하며 레이트 리미터가 이를 읽습니다(`CLIENT_IP_HEADER`). 이 헤더는 오리진이 Cloudflare 요청만 받는 동안에만 신뢰할 수 있습니다.
 
-백업: 데이터베이스는 볼륨의 단일 파일입니다. Fly가 매일 볼륨 스냅샷을 생성하며, 외부 백업은 `fly ssh console`에서 `sqlite3 /data/broodwar.db ".backup ..."`을 사용하세요.
+백업: 데이터베이스는 `/var/vela/apps/broodwar-api/data/broodwar.db` 파일 하나입니다. 일관된 사본이 필요하면 서버에서 `sqlite3 broodwar.db ".backup ..."`을 실행하세요.
 
 ## 관련 프로젝트
 

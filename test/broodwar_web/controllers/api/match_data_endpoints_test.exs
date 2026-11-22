@@ -31,6 +31,9 @@ defmodule BroodwarWeb.Api.MatchDataEndpointsTest do
       {:ok, _} = MatchIngest.ingest_wikitext(title, 42, File.read!(Path.join(@dir, file)))
     end
 
+    # Series from pages without races take the players' races, as the sync does.
+    {:ok, _} = MatchIngest.fill_missing_races(fetch: fn _titles -> {:ok, %{}} end)
+
     {:ok, _} = Ratings.recompute()
     {:ok, conn: put_req_header(conn, "accept", "application/json")}
   end

@@ -116,6 +116,32 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
     assert summary.upserted > 40
   end
 
+  test "fill_missing_races/1 prefers the player page over the race another page stated first" do
+    old = """
+    {{Infobox league|name=2000 Hanaro OSL|sdate=2000-02-16}}
+    {{Matchlist|id=OLD
+    |M1={{Match|opponent1={{SoloOpponent|name=Soulkey|race=t}}|opponent2={{SoloOpponent|name=Grrrr|race=p}}|map1={{Map|map=X|winner=2}}}}
+    }}
+    """
+
+    {:ok, _} = MatchIngest.ingest_wikitext("2000 Hanaro OSL", 1, old)
+    ingest("asl_s17_rev542482.wiki", @asl17, 1)
+
+    fetch = fn titles ->
+      {:ok,
+       titles |> Enum.filter(&(&1 == "Soulkey")) |> Map.new(&{&1, "{{Infobox player|race=z}}"})}
+    end
+
+    assert {:ok, 1} = MatchIngest.fill_missing_races(fetch: fetch)
+    assert Repo.get_by!(Player, liquipedia_page: "Soulkey").race == "Z"
+
+    # The race the old page states for its own series stays.
+    assert Repo.get_by!(Match, source_match_id: "OLD_M1").race_a == "T"
+
+    final = Repo.get_by!(Match, source_match_id: "ASL17R08PO_R3M1")
+    assert final.race_b == "Z"
+  end
+
   test "fill_missing_races/1 sets races from player pages and backfills games" do
     ingest("asl_s17_rev542482.wiki", @asl17, 1)
 

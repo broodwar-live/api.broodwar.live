@@ -197,12 +197,18 @@ defmodule Broodwar.Ingestion.MatchIngest do
   end
 
   @doc """
-  Fills in races for Liquipedia players that have none, from the
-  `race=` field of their player pages, fetched 50 pages per request. Then
-  backfills null races on their series and games.
+  Fills in the races that pages left out. Modern Match2 pages omit races
+  (Liquipedia resolves them from player data), so series and games from
+  them are stored without one.
 
-  Needed because modern Match2 pages omit races (Liquipedia resolves them
-  from player data). Returns `{:ok, updated_player_count}`.
+  For every Liquipedia player with such a series or game, the `race=` field
+  of the player's own page is fetched (50 pages per request) and becomes
+  the player's race, replacing whatever the first page that mentioned the
+  name happened to state: an old page can use the same ID for a different
+  player of another race. The player's race then fills the gaps. Races a
+  page states for a series are never touched.
+
+  Returns `{:ok, looked_up_player_count}`.
   """
   @spec fill_missing_races(keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def fill_missing_races(opts \\ []) do
@@ -211,10 +217,12 @@ defmodule Broodwar.Ingestion.MatchIngest do
     players =
       Repo.all(
         from p in Player,
-          where: is_nil(p.race) and not is_nil(p.liquipedia_page),
+          where: not is_nil(p.liquipedia_page),
           where:
-            p.id in subquery(from m in Match, select: m.player_a_id) or
-              p.id in subquery(from m in Match, select: m.player_b_id),
+            p.id in subquery(from m in Match, where: is_nil(m.race_a), select: m.player_a_id) or
+              p.id in subquery(from m in Match, where: is_nil(m.race_b), select: m.player_b_id) or
+              p.id in subquery(from g in Game, where: is_nil(g.race_a), select: g.player_a_id) or
+              p.id in subquery(from g in Game, where: is_nil(g.race_b), select: g.player_b_id),
           order_by: p.id
       )
 
@@ -229,19 +237,25 @@ defmodule Broodwar.Ingestion.MatchIngest do
   end
 
   defp apply_races(players, pages) do
-    players
-    |> Enum.map(fn p ->
-      {p, pages[p.liquipedia_page] && infobox_race(pages[p.liquipedia_page])}
+    Enum.each(players, &apply_race(&1, pages[&1.liquipedia_page]))
+    Enum.count(players, &(pages[&1.liquipedia_page] != nil))
+  end
+
+  defp apply_race(player, page) do
+    page_race = page && infobox_race(page)
+    race = if page_race in ~w(T P Z R), do: page_race, else: player.race
+    if race, do: set_race(player, race)
+  end
+
+  defp set_race(player, race) do
+    Repo.transaction(fn ->
+      if race != player.race do
+        Repo.update_all(where(Player, id: ^player.id), set: [race: race])
+      end
+
+      backfill(Match, player.id, race)
+      backfill(Game, player.id, race)
     end)
-    |> Enum.filter(fn {_p, race} -> race in ~w(T P Z R) end)
-    |> Enum.each(fn {p, race} ->
-      Repo.transaction(fn ->
-        Repo.update_all(where(Player, id: ^p.id), set: [race: race])
-        backfill(Match, p.id, race)
-        backfill(Game, p.id, race)
-      end)
-    end)
-    |> then(fn _ -> Enum.count(players, &(pages[&1.liquipedia_page] != nil)) end)
   end
 
   defp backfill(schema, player_id, race) do
@@ -302,8 +316,10 @@ defmodule Broodwar.Ingestion.MatchIngest do
       player_a_id: pa.id,
       player_b_id: pb.id,
       winner_id: if(m.winner == 1, do: pa.id, else: pb.id),
-      race_a: m.opponent1.race || pa.race,
-      race_b: m.opponent2.race || pb.race,
+      # Only what the page states. Pages that omit races are filled in by
+      # fill_missing_races/1 from the players' own Liquipedia pages.
+      race_a: m.opponent1.race,
+      race_b: m.opponent2.race,
       score_a: m.score1,
       score_b: m.score2,
       best_of: m.best_of,

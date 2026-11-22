@@ -226,6 +226,42 @@ defmodule Broodwar.Ingestion.Match2Test do
       assert [%{key: "P_M1", reason: :unsupported_opponent}] = result.skipped
     end
 
+    test "parse_page/1 keeps the stated score when map winners contradict the declared winner" do
+      result =
+        page("""
+        {{Bracket|id=F
+        |R1M1={{Match|winner=2
+          |opponent1={{SoloOpponent|name=JangBi|race=P|score=1}}
+          |opponent2={{SoloOpponent|name=Bisu|race=P|score=3|win=1}}
+          |map1={{Map|map=Athena 2|winner=2}}
+          |map2={{Map|map=Destination|winner=1}}
+          |map3={{Map|map=Byzantium 2|winner=1}}
+          |map4={{Map|map=Medusa|winner=1}}}}
+        }}
+        """)
+
+      assert [m] = result.matches
+      assert {m.winner, m.score1, m.score2} == {2, 1, 3}
+      assert length(m.games) == 4
+      assert Enum.all?(m.games, & &1.inferred)
+    end
+
+    test "parse_page/1 skips a series whose winner contradicts both maps and score" do
+      result =
+        page("""
+        {{Bracket|id=F
+        |R1M1={{Match|winner=2
+          |opponent1={{SoloOpponent|name=A|score=2}}
+          |opponent2={{SoloOpponent|name=B|score=0}}
+          |map1={{Map|map=X|winner=1}}
+          |map2={{Map|map=Y|winner=1}}}}
+        }}
+        """)
+
+      assert result.matches == []
+      assert [%{key: "F_R1M1", reason: :contradictory_result}] = result.skipped
+    end
+
     test "parse_page/1 reads 1v1Opponent as a solo opponent" do
       result =
         page("""

@@ -206,6 +206,22 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
       assert Repo.aggregate(Match, :count) == 2
     end
 
+    test "ingests transcluded result pages even outside the page's own prefix" do
+      overview = """
+      {{Infobox league|name=2007 EVER OSL|sdate=2007-09-01}}
+      {{:EVER2007_OSL/Ro16}}
+      {{:Template:Something}}
+      """
+
+      pages = %{"2007 EVER OSL" => overview, "EVER2007 OSL/Ro16" => @ro16}
+
+      assert {:ok, [main, sub]} = MatchIngest.ingest_page("2007 EVER OSL", fetch: fetch(pages))
+      assert main.subpages == ["EVER2007 OSL/Ro16"]
+      assert sub.upserted == 2
+      assert [tournament] = Repo.all(Tournament)
+      assert Enum.all?(Repo.all(Match), &(&1.tournament_id == tournament.id))
+    end
+
     test "stops on a fetch error other than a missing sub-page" do
       fetch = fn
         "2007 Daum OSL" -> {:ok, %{title: "2007 Daum OSL", revision_id: 7, content: @overview}}

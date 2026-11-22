@@ -45,7 +45,10 @@ if config_env() == :prod do
   config :broodwar, Broodwar.Repo,
     database: database_path,
     pool_size: String.to_integer(System.get_env("POOL_SIZE") || "5"),
-    journal_mode: :wal
+    journal_mode: :wal,
+    # Ingestion and Oban write concurrently; wait for the lock instead of
+    # failing a series with "Database busy".
+    busy_timeout: 15_000
 
   secret_key_base =
     System.get_env("SECRET_KEY_BASE") ||

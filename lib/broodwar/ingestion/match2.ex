@@ -448,8 +448,19 @@ defmodule Broodwar.Ingestion.Match2 do
   defp played_outcome(t, o1, o2) do
     games = games(t)
     {s1, s2} = series_score(games, o1, o2)
-    winner = declared_winner(t, o1, o2) || score_winner(s1, s2)
+    declared = declared_winner(t, o1, o2)
+    winner = declared || score_winner(s1, s2)
 
+    if contradicts?(games, declared, score_winner(s1, s2)) do
+      resolve_contradiction(stated_score(o1, o2), declared)
+    else
+      consistent_outcome(games, winner, s1, s2)
+    end
+  end
+
+  defp stated_score(o1, o2), do: {parse_int(o1.score) || 0, parse_int(o2.score) || 0}
+
+  defp consistent_outcome(games, winner, s1, s2) do
     cond do
       winner == nil ->
         {:error, :no_result}
@@ -469,6 +480,30 @@ defmodule Broodwar.Ingestion.Match2 do
 
       true ->
         {:ok, %{winner: winner, walkover: false, score1: s1, score2: s2, games: games}}
+    end
+  end
+
+  defp contradicts?([], _declared, _tally), do: false
+  defp contradicts?(_games, nil, _tally), do: false
+  defp contradicts?(_games, declared, tally), do: tally not in [nil, declared]
+
+  # Some old pages have per-map winners that contradict the series winner
+  # the page itself declares. If the stated series score backs the declared
+  # winner, the map winners are the mistake: keep the score and treat the
+  # games as unknown. Otherwise nothing on the page can be trusted for this
+  # series.
+  defp resolve_contradiction({a, b}, declared) do
+    if score_winner(a, b) == declared do
+      {:ok,
+       %{
+         winner: declared,
+         walkover: false,
+         score1: a,
+         score2: b,
+         games: inferred_games(a, b, declared)
+       }}
+    else
+      {:error, :contradictory_result}
     end
   end
 

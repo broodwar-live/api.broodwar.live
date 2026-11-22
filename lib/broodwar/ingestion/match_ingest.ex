@@ -45,8 +45,9 @@ defmodule Broodwar.Ingestion.MatchIngest do
 
   @doc """
   Fetches `title` from Liquipedia and ingests it, followed by the result
-  sub-pages its tab bar links to (older OSL/MSL seasons keep every round
-  on its own sub-page). Returns one summary per page, the overview first.
+  pages it transcludes or links from its tab bar (older OSL/MSL seasons
+  keep every round on its own page). Returns one summary per page, the
+  overview first.
 
   Sub-page series belong to the overview's tournament and keep the
   sub-page as their source. A sub-page that does not exist is skipped; any
@@ -61,23 +62,25 @@ defmodule Broodwar.Ingestion.MatchIngest do
       parent = [tournament_page: page.title, start_date: summary.start_date]
 
       summary.subpages
-      |> Enum.reduce_while({:ok, [summary]}, fn sub, {:ok, acc} ->
-        case fetch.(sub) do
-          {:ok, p} ->
-            {:ok, s} = ingest_wikitext(p.title, p.revision_id, p.content, parent)
-            {:cont, {:ok, [s | acc]}}
-
-          {:error, :page_not_found} ->
-            {:cont, {:ok, acc}}
-
-          {:error, reason} ->
-            {:halt, {:error, reason}}
-        end
-      end)
+      |> Enum.reduce_while({:ok, [summary]}, &ingest_subpage(&1, &2, fetch, parent))
       |> case do
         {:ok, summaries} -> {:ok, Enum.reverse(summaries)}
         error -> error
       end
+    end
+  end
+
+  defp ingest_subpage(title, {:ok, acc}, fetch, parent) do
+    case fetch.(title) do
+      {:ok, p} ->
+        {:ok, summary} = ingest_wikitext(p.title, p.revision_id, p.content, parent)
+        {:cont, {:ok, [summary | acc]}}
+
+      {:error, :page_not_found} ->
+        {:cont, {:ok, acc}}
+
+      {:error, reason} ->
+        {:halt, {:error, reason}}
     end
   end
 
@@ -123,7 +126,7 @@ defmodule Broodwar.Ingestion.MatchIngest do
        skipped: Enum.map(parsed.skipped, &%{key: &1.key, reason: describe(&1.reason)}),
        failed: failed,
        transclusions: parsed.transclusions,
-       subpages: result_subpages(title, parsed.tabs),
+       subpages: result_subpages(title, parsed.tabs, parsed.transclusions),
        start_date: parsed.infobox[:start_date]
      }}
   end
@@ -148,19 +151,30 @@ defmodule Broodwar.Ingestion.MatchIngest do
     }
   end
 
-  # Tab links below this page, minus the ones that only hold statistics.
-  defp result_subpages(title, tabs) do
-    prefix = String.downcase(title) <> "/"
+  # Pages that hold this tournament's results: tab links below this page
+  # (minus the ones that only hold statistics) and every page transcluded
+  # into it, whose content is literally part of this page.
+  defp result_subpages(title, tabs, transclusions) do
+    own = String.downcase(title)
+    prefix = own <> "/"
 
-    Enum.filter(tabs, fn tab ->
-      tab = String.downcase(tab)
+    linked =
+      Enum.filter(tabs, fn tab ->
+        tab = String.downcase(tab)
 
-      String.starts_with?(tab, prefix) and
-        not Enum.any?(
-          @non_result_tabs,
-          &String.contains?(String.replace_prefix(tab, prefix, ""), &1)
-        )
-    end)
+        String.starts_with?(tab, prefix) and
+          not Enum.any?(
+            @non_result_tabs,
+            &String.contains?(String.replace_prefix(tab, prefix, ""), &1)
+          )
+      end)
+
+    transcluded =
+      transclusions
+      |> Enum.map(&(&1 |> String.replace("_", " ") |> String.trim()))
+      |> Enum.reject(&(String.contains?(&1, ":") or String.downcase(&1) == own))
+
+    Enum.uniq_by(linked ++ transcluded, &String.downcase/1)
   end
 
   @doc """

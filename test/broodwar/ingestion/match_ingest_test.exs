@@ -135,6 +135,9 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
     assert {:ok, 1} = MatchIngest.fill_missing_races(fetch: fetch)
     assert Repo.get_by!(Player, liquipedia_page: "Soulkey").race == "Z"
 
+    # The profile race is the one played most, not the first one seen.
+    assert Repo.get_by!(Player, name: "Grrrr").race == "P"
+
     # The race the old page states for its own series stays.
     assert Repo.get_by!(Match, source_match_id: "OLD_M1").race_a == "T"
 

@@ -31,6 +31,18 @@ defmodule Broodwar.Players.IdentityTest do
     assert id == zerg.id
   end
 
+  test "resolve_liquipedia/2 with exact: true names the player after the page, not the written ID" do
+    assert {:ok, %{name: "Soulkey"}} =
+             Identity.resolve_liquipedia(%{page: "Soulkey", name: "Neo.G_SoulKey"}, exact: true)
+
+    assert {:ok, %{name: "Larva"}} =
+             Identity.resolve_liquipedia(%{page: "Larva (Player)", name: "Larva"}, exact: true)
+
+    # The plain name is taken: fall back to the full title.
+    assert {:ok, %{name: "Larva (Zerg)"}} =
+             Identity.resolve_liquipedia(%{page: "Larva (Zerg)", name: "Larva"}, exact: true)
+  end
+
   test "resolve_liquipedia/2 adopts an unlinked player with a matching alias" do
     {:ok, p} = Repo.insert(Player.changeset(%Player{}, %{name: "이영호"}))
     Identity.add_alias(p, "Flash", "profile")

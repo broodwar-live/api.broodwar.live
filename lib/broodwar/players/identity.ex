@@ -70,7 +70,7 @@ defmodule Broodwar.Players.Identity do
         case unlinked_players_by_alias([page, name]) do
           [player] -> adopt(player, page, name, race)
           [_ | _] = many -> {:error, {:ambiguous, many}}
-          [] -> create_from_liquipedia(page, name, race)
+          [] -> create_from_liquipedia(page, name, race, opts[:exact])
         end
     end
   end
@@ -155,8 +155,16 @@ defmodule Broodwar.Players.Identity do
     end
   end
 
-  defp create_from_liquipedia(page, name, race) do
-    display = Enum.find([name, page], &(not name_taken?(&1)))
+  # A canonical page title is the player's current ID ("Soulkey"), while the
+  # name written on an old page is often a team-tagged one ("Neo.G_SoulKey").
+  # Prefer the title, without its disambiguation suffix ("Larva (Player)").
+  defp create_from_liquipedia(page, name, race, exact?) do
+    candidates =
+      if exact?,
+        do: [String.replace(page, ~r/\s+\([^)]*\)$/u, ""), page, name],
+        else: [name, page]
+
+    display = Enum.find(candidates, &(&1 != "" and not name_taken?(&1)))
 
     if display do
       %Player{}

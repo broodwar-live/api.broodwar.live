@@ -276,14 +276,34 @@ defmodule Broodwar.Ingestion.MatchIngest do
           order_by: p.id
       )
 
-    players
-    |> Enum.chunk_every(50)
-    |> Enum.reduce_while({:ok, 0}, fn chunk, {:ok, n} ->
-      case fetch.(Enum.map(chunk, & &1.liquipedia_page)) do
-        {:ok, pages} -> {:cont, {:ok, n + apply_races(chunk, pages)}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
+    result =
+      players
+      |> Enum.chunk_every(50)
+      |> Enum.reduce_while({:ok, 0}, fn chunk, {:ok, n} ->
+        case fetch.(Enum.map(chunk, & &1.liquipedia_page)) do
+          {:ok, pages} -> {:cont, {:ok, n + apply_races(chunk, pages)}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+
+    settle_player_races()
+    result
+  end
+
+  # A player's profile race is the one they play most across their series,
+  # not the one the first page that mentioned them happened to state.
+  defp settle_player_races do
+    Repo.query!("""
+    UPDATE players SET race = (
+      SELECT r FROM (
+        SELECT race_a AS r FROM matches WHERE player_a_id = players.id AND race_a IS NOT NULL
+        UNION ALL
+        SELECT race_b FROM matches WHERE player_b_id = players.id AND race_b IS NOT NULL
+      ) GROUP BY r ORDER BY count(*) DESC, r LIMIT 1
+    )
+    WHERE id IN (SELECT player_a_id FROM matches WHERE race_a IS NOT NULL
+                 UNION SELECT player_b_id FROM matches WHERE race_b IS NOT NULL)
+    """)
   end
 
   defp apply_races(players, pages) do

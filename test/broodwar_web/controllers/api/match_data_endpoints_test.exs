@@ -114,6 +114,35 @@ defmodule BroodwarWeb.Api.MatchDataEndpointsTest do
     end
   end
 
+  test "GET /api/rankings?scene= ranks each scene separately", %{conn: conn} do
+    config = Application.get_env(:broodwar, :rankings)
+    on_exit(fn -> Application.put_env(:broodwar, :rankings, config) end)
+    # Treat the 2008 OSL fixture as the "international" league for this test.
+    Application.put_env(
+      :broodwar,
+      :rankings,
+      Keyword.put(config, :international_pages, ["2008 Bacchus"])
+    )
+
+    names = fn scene ->
+      conn
+      |> get(~p"/api/rankings?min_games=1&active_days=20000&per_page=200&scene=#{scene}")
+      |> json_response(200)
+      |> then(&{Enum.map(&1["data"], fn r -> r["player"]["name"] end), &1})
+    end
+
+    {korea, body} = names.("korea")
+    {international, _} = names.("international")
+    {all, _} = names.("")
+
+    assert body["meta"]["criteria"]["scene"] == "korea"
+    assert "Soulkey" in korea
+    assert "Flash" in international
+    assert MapSet.disjoint?(MapSet.new(korea), MapSet.new(international))
+    assert Enum.sort(korea ++ international) == Enum.sort(all)
+    assert [%{"rank" => 1} | _] = body["data"]
+  end
+
   test "GET /api/rankings applies the games and activity filters", %{conn: conn} do
     # All fixture games are from 2008-2024: nobody is active in the default
     # 365-day window.
@@ -122,7 +151,12 @@ defmodule BroodwarWeb.Api.MatchDataEndpointsTest do
     body = conn |> get(~p"/api/rankings?min_games=5&active_days=20000") |> json_response(200)
     assert [%{"rank" => 1, "n" => n} | _] = body["data"]
     assert n >= 5
-    assert body["meta"]["criteria"] == %{"min_games" => 5, "active_days" => 20_000}
+
+    assert body["meta"]["criteria"] == %{
+             "min_games" => 5,
+             "active_days" => 20_000,
+             "scene" => nil
+           }
 
     ratings = Enum.map(body["data"], & &1["rating"])
     assert ratings == Enum.sort(ratings, :desc)

@@ -9,7 +9,8 @@ defmodule BroodwarWeb.Api.RankingController do
   @doc """
   GET /api/rankings — current Elo of players with at least `min_games`
   rated games who played within `active_days` (defaults from
-  `config :broodwar, :rankings`, overridable per request).
+  `config :broodwar, :rankings`, overridable per request). `?scene=korea`
+  or `?scene=international` ranks one scene; ranks are then within it.
   """
   def index(conn, params) do
     pagination = Params.pagination(params)
@@ -20,7 +21,13 @@ defmodule BroodwarWeb.Api.RankingController do
         active_days: Params.int(params["active_days"])
       )
 
-    players = Ratings.rankings([min_games: min_games, active_days: active_days] ++ pagination)
+    scene = if params["scene"] in Ratings.scenes(), do: params["scene"]
+
+    players =
+      Ratings.rankings(
+        [min_games: min_games, active_days: active_days, scene: scene] ++ pagination
+      )
+
     meta = Broodwar.Pagination.pagination_meta(pagination)
     offset = (meta.page - 1) * meta.per_page
 
@@ -41,7 +48,7 @@ defmodule BroodwarWeb.Api.RankingController do
       data: data,
       pagination: meta,
       meta: %{
-        criteria: %{min_games: min_games, active_days: active_days},
+        criteria: %{min_games: min_games, active_days: active_days, scene: scene},
         rating_system: "Elo per game; K=40 (<30 games), 24 (<100), 16; start 1500",
         source: Stats.attribution()
       }

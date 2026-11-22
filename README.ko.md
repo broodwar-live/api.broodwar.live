@@ -52,7 +52,7 @@ GET  /api/players/:id/ratings        # Elo 기록 (경기당 한 점)
 GET  /api/players/:id/stats          # 시리즈 전적 + 리플레이 기반 통계
 GET  /api/matches                    # ?tournament_id= &matchup=
 GET  /api/head_to_head               # ?player_a=ID &player_b=ID
-GET  /api/rankings                   # ?min_games= &active_days=
+GET  /api/rankings                   # ?scene=korea|international &min_games= &active_days=
 GET  /api/replays                    # 요약만 (parsed_data 제외)
 GET  /api/replays/:id                # 전체 파싱 결과
 POST /api/replays                    # multipart "file" 업로드 (아래 참고)

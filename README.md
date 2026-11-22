@@ -53,7 +53,7 @@ GET  /api/players/:id/ratings        # Elo history, one point per rated game
 GET  /api/players/:id/stats          # Series record + replay-derived stats
 GET  /api/matches                    # ?tournament_id= &matchup=
 GET  /api/head_to_head               # ?player_a=ID &player_b=ID
-GET  /api/rankings                   # ?min_games= &active_days= (defaults in config)
+GET  /api/rankings                   # ?scene=korea|international &min_games= &active_days=
 GET  /api/replays                    # Summaries only (no parsed_data)
 GET  /api/replays/:id                # Full parsed replay
 POST /api/replays                    # Multipart "file" upload (see below)

@@ -415,6 +415,7 @@ defmodule Broodwar.Ingestion.Match2 do
          page: Wikitext.get_any(t, ["link", "p1link"]) || name,
          race: race(Wikitext.get_any(t, ["race", "p1race", "faction", "p1faction"])),
          score: Wikitext.get_any(t, ["score"]),
+         advantage: parse_int(Wikitext.get_any(t, ["advantage"])) || 0,
          win: Wikitext.get_any(t, ["win"])
        }}
     end
@@ -445,64 +446,82 @@ defmodule Broodwar.Ingestion.Match2 do
     end
   end
 
+  # Three things on a page can say who won a series: the winner it declares
+  # (`winner=`, `win=1`), the series score it states on the opponents, and
+  # the per-map winners. They do not always agree on old pages.
+  #
+  # The stated score is what the rendered bracket shows, and it is the
+  # reliable one: where it differs from the map tally, the map list is
+  # incomplete or wrong (checked against the site's independently sourced
+  # brackets). So the stated score wins, then the map tally; a candidate is
+  # only used if it has a winner and does not contradict the declared one.
+  # When the stated score replaces a differing map tally, the per-map
+  # winners are not trusted either and the games are stored as inferred.
   defp played_outcome(t, o1, o2) do
     games = games(t)
-    {s1, s2} = series_score(games, o1, o2)
     declared = declared_winner(t, o1, o2)
-    winner = declared || score_winner(s1, s2)
+    tally = map_tally(games, o1, o2)
+    stated = stated_score(o1, o2)
 
-    if contradicts?(games, declared, score_winner(s1, s2)) do
-      resolve_contradiction(stated_score(o1, o2), declared)
-    else
-      consistent_outcome(games, winner, s1, s2)
+    usable? = fn
+      nil -> false
+      {a, b} -> score_winner(a, b) != nil and declared in [nil, score_winner(a, b)]
+    end
+
+    cond do
+      usable?.(stated) and stated != tally -> scored(stated, nil)
+      usable?.(tally) -> scored(tally, games)
+      true -> undecided(games, declared, tally, stated)
     end
   end
 
-  defp stated_score(o1, o2), do: {parse_int(o1.score) || 0, parse_int(o2.score) || 0}
+  # `games` nil: the score did not come from the listed maps.
+  defp scored({a, b}, games) do
+    winner = score_winner(a, b)
 
-  defp consistent_outcome(games, winner, s1, s2) do
+    {:ok,
+     %{
+       winner: winner,
+       walkover: false,
+       score1: a,
+       score2: b,
+       games: games || inferred_games(a, b, winner)
+     }}
+  end
+
+  # Nothing gave a usable score. A declared winner with maps that do not
+  # contradict it (a tied or partial list, no stated score) still stands.
+  defp undecided(games, declared, tally, stated) do
     cond do
-      winner == nil ->
+      declared == nil ->
         {:error, :no_result}
 
-      games == [] and s1 + s2 > 0 ->
-        {:ok,
-         %{
-           winner: winner,
-           walkover: false,
-           score1: s1,
-           score2: s2,
-           games: inferred_games(s1, s2, winner)
-         }}
-
-      games == [] ->
+      games == [] and stated == nil ->
         {:error, :no_games}
 
+      stated == nil and score_winner(elem(tally, 0), elem(tally, 1)) == nil ->
+        {a, b} = tally
+        {:ok, %{winner: declared, walkover: false, score1: a, score2: b, games: games}}
+
       true ->
-        {:ok, %{winner: winner, walkover: false, score1: s1, score2: s2, games: games}}
+        {:error, :contradictory_result}
     end
   end
 
-  defp contradicts?(_games, nil, _tally), do: false
-  defp contradicts?(_games, declared, tally), do: tally not in [nil, declared]
+  # Maps won, plus the head start a double-elimination grand final gives
+  # the winners'-bracket finalist (`advantage=1`). That head start is part
+  # of the series score but is not a game.
+  defp map_tally([], _o1, _o2), do: nil
 
-  # Some old pages have per-map winners that contradict the series winner
-  # the page itself declares. If the stated series score backs the declared
-  # winner, the map winners are the mistake: keep the score and treat the
-  # games as unknown. Otherwise nothing on the page can be trusted for this
-  # series.
-  defp resolve_contradiction({a, b}, declared) do
-    if score_winner(a, b) == declared do
-      {:ok,
-       %{
-         winner: declared,
-         walkover: false,
-         score1: a,
-         score2: b,
-         games: inferred_games(a, b, declared)
-       }}
-    else
-      {:error, :contradictory_result}
+  defp map_tally(games, o1, o2) do
+    {Enum.count(games, &(&1.winner == 1)) + o1.advantage,
+     Enum.count(games, &(&1.winner == 2)) + o2.advantage}
+  end
+
+  defp stated_score(o1, o2) do
+    case {parse_int(o1.score), parse_int(o2.score)} do
+      {a, b} when is_integer(a) and is_integer(b) and a + b > 0 -> {a, b}
+      _ -> nil
     end
   end
 
@@ -531,14 +550,6 @@ defmodule Broodwar.Ingestion.Match2 do
         inferred: false
       }
     end)
-  end
-
-  # Per-map results win; numeric opponent scores are the fallback for
-  # brackets that only record the series score.
-  defp series_score([], o1, o2), do: {parse_int(o1.score) || 0, parse_int(o2.score) || 0}
-
-  defp series_score(games, _o1, _o2) do
-    {Enum.count(games, &(&1.winner == 1)), Enum.count(games, &(&1.winner == 2))}
   end
 
   defp declared_winner(t, o1, o2) do

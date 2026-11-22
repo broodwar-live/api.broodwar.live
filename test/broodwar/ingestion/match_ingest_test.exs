@@ -292,6 +292,16 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
       assert main.subpages == ["2010 Korean Air OSL/Elimination Bracket"]
     end
 
+    test "ingests tab sub-pages filed under a different old title" do
+      overview = """
+      {{tabs static|name1=Overview|link1=2009_Batoo_OSL|name2=Bracket|link2=2009_Batoo_OSL/Elimination_Bracket|name3=Other|link3=2008 Incruit OSL/Elimination Bracket}}
+      {{Infobox league|name=Batoo OSL|sdate=2008-12-01}}
+      """
+
+      {:ok, summary} = MatchIngest.ingest_wikitext("2008-2009 Batoo OSL", 1, overview)
+      assert summary.subpages == ["2009 Batoo OSL/Elimination Bracket"]
+    end
+
     test "does not follow tabs to sibling seasons" do
       overview = """
       {{tabs static|name1=21|link1=ASL/21|name2=22|link2=ASL/22|name3=Wild Card|link3=ASL/22/Qualifier}}

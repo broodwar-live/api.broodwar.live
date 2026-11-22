@@ -10,4 +10,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 rustler = "0.36"
-replay-core = { git = "https://github.com/broodwar-live/bw-engine.git", branch = "main" }
+replay-core = { git = "https://github.com/broodwar-live/bw-engine.git", rev = "6a9fb2bca21bbc0fe0bf6dedefcca05c44246ba6" }

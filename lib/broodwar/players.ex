@@ -1,7 +1,11 @@
 defmodule Broodwar.Players do
+  @moduledoc """
+  Context for player profiles, tournament records and replay-derived stats.
+  """
   import Ecto.Query
-  alias Broodwar.Repo
+  alias Broodwar.Pagination
   alias Broodwar.Players.Player
+  alias Broodwar.Repo
 
   def list_players(opts \\ []) do
     Player
@@ -9,19 +13,34 @@ defmodule Broodwar.Players do
     |> maybe_filter_race(opts[:race])
     |> maybe_filter_status(opts[:status])
     |> maybe_search(opts[:search])
+    |> Pagination.paginate(opts)
     |> Repo.all()
   end
 
   def get_player!(id), do: Repo.get!(Player, id)
 
-  def get_player_matches(player_id) do
+  @doc """
+  Series involving a player, newest first, with games and tournament.
+  Paginated (`:page`, `:per_page`).
+  """
+  def get_player_matches(player_id, opts \\ []) do
     alias Broodwar.Matches.Match
 
     Match
     |> where([m], m.player_a_id == ^player_id or m.player_b_id == ^player_id)
-    |> order_by(desc: :played_at)
-    |> preload([:tournament, :player_a, :player_b, :map])
+    |> order_by([m], desc: m.played_at, desc: m.id)
+    |> Pagination.paginate(opts)
+    |> preload([:tournament, :player_a, :player_b, :winner, :map, games: :map])
     |> Repo.all()
+  end
+
+  @doc "Number of series involving a player."
+  def count_player_matches(player_id) do
+    alias Broodwar.Matches.Match
+
+    Match
+    |> where([m], m.player_a_id == ^player_id or m.player_b_id == ^player_id)
+    |> Repo.aggregate(:count)
   end
 
   defp maybe_filter_race(query, nil), do: query
@@ -31,47 +50,42 @@ defmodule Broodwar.Players do
   defp maybe_filter_status(query, status), do: where(query, [p], p.status == ^status)
 
   @doc """
-  Returns all tournament matches involving this player, sourced from
-  the Liquipedia match data stored in tournaments.
+  All series involving this player, as player-perspective views for
+  `compute_stats/1`.
   """
-  def get_tournament_matches(player_name) do
-    alias Broodwar.Tournaments.Tournament
+  def get_tournament_matches(player_id) do
+    alias Broodwar.Matches.Match
 
-    Repo.all(from t in Tournament, where: not is_nil(t.liquipedia_data))
-    |> Enum.flat_map(fn t ->
-      (t.liquipedia_data["matches"] || [])
-      |> Enum.filter(fn m ->
-        m["opponent1"] == player_name or m["opponent2"] == player_name
-      end)
-      |> Enum.map(fn m ->
-        is_p1 = m["opponent1"] == player_name
-        opponent = if is_p1, do: m["opponent2"], else: m["opponent1"]
-        [s1, s2] = String.split(m["score"] || "0-0", "-")
-        {my_score, opp_score} = if is_p1, do: {s1, s2}, else: {s2, s1}
+    Repo.all(
+      from m in Match,
+        where: m.player_a_id == ^player_id or m.player_b_id == ^player_id,
+        order_by: [desc: m.played_at, desc: m.id],
+        preload: [:tournament, :player_a, :player_b]
+    )
+    |> Enum.map(&player_match_view(&1, player_id))
+  end
 
-        result =
-          cond do
-            m["winner"] == player_name -> :win
-            m["winner"] != nil -> :loss
-            true -> :unknown
-          end
+  defp player_match_view(m, player_id) do
+    is_a = m.player_a_id == player_id
+    opponent = if is_a, do: m.player_b, else: m.player_a
+    {mine, theirs} = if is_a, do: {m.score_a, m.score_b}, else: {m.score_b, m.score_a}
 
-        %{
-          tournament: "#{t.short_name} S#{t.season}",
-          tournament_slug: String.downcase(t.short_name),
-          season: t.season,
-          context: m["context"],
-          date: m["date"],
-          opponent: opponent,
-          my_score: my_score,
-          opp_score: opp_score,
-          score: m["score"],
-          result: result,
-          maps: m["maps"] || []
-        }
-      end)
-    end)
-    |> Enum.sort_by(fn m -> m.date || "" end, :desc)
+    %{
+      match_id: m.id,
+      tournament: m.tournament && m.tournament.name,
+      context: Enum.join(Enum.reject([m.stage, m.round], &is_nil/1), " / "),
+      date: m.played_at,
+      opponent: opponent.name,
+      my_score: mine,
+      opp_score: theirs,
+      walkover: m.walkover,
+      result:
+        cond do
+          is_nil(m.winner_id) -> :unknown
+          m.winner_id == player_id -> :win
+          true -> :loss
+        end
+    }
   end
 
   @doc """
@@ -100,106 +114,108 @@ defmodule Broodwar.Players do
       tournament_matches
       |> Enum.filter(fn m ->
         ctx = m.context || ""
-        m.result == :win and (String.contains?(ctx, "Finals") or String.contains?(ctx, "Grand Final"))
+
+        m.result == :win and
+          (String.contains?(ctx, "Finals") or String.contains?(ctx, "Grand Final"))
       end)
       |> Enum.map(& &1.tournament)
       |> Enum.uniq()
 
-    %{wins: wins, losses: losses, total: total, winrate: winrate, vs_stats: vs_stats, titles: titles}
+    %{
+      wins: wins,
+      losses: losses,
+      total: total,
+      winrate: winrate,
+      vs_stats: vs_stats,
+      titles: titles
+    }
   end
 
   @doc """
   Compute replay-based stats for a player: opening frequencies, matchup
   winrates from replay data, and skill profile from the most recent replay.
+
+  Replays are matched by in-game name via indexed columns (most recent
+  200), and only the small JSON paths needed are extracted in SQL.
   """
   def compute_replay_stats(player_name) do
     alias Broodwar.Replays.Replay
 
-    replays =
+    rows =
       Repo.all(
         from(r in Replay,
-          where: not is_nil(r.parsed_data),
-          order_by: [desc: :inserted_at],
-          limit: 200
+          where: r.player_a_name == ^player_name or r.player_b_name == ^player_name,
+          order_by: [desc: r.inserted_at, desc: r.id],
+          limit: 200,
+          select: %{
+            slot: fragment("CASE WHEN ? = ? THEN 0 ELSE 1 END", r.player_a_name, ^player_name),
+            tag_a: r.classification_a,
+            tag_b: r.classification_b,
+            name_a: fragment("json_extract(?, '$.classifications[0].name')", r.parsed_data),
+            name_b: fragment("json_extract(?, '$.classifications[1].name')", r.parsed_data),
+            skill_a: fragment("json_extract(?, '$.skill_profiles[0]')", r.parsed_data),
+            skill_b: fragment("json_extract(?, '$.skill_profiles[1]')", r.parsed_data),
+            matchup: r.matchup,
+            winner_name: r.winner_name
+          }
         )
       )
 
-    # Filter to replays involving this player.
-    player_replays =
-      Enum.filter(replays, fn r ->
-        players = get_in(r.parsed_data, ["header", "players"]) || []
-        Enum.any?(players, fn p -> p["name"] == player_name end)
-      end)
+    %{
+      replay_count: length(rows),
+      openings: opening_frequencies(rows),
+      matchup_winrates: matchup_winrates(rows, player_name),
+      skill_profile: latest_skill_profile(rows)
+    }
+  end
 
-    if player_replays == [] do
-      %{replay_count: 0, openings: [], matchup_winrates: [], skill_profile: nil}
-    else
-      # Opening frequencies.
-      openings =
-        player_replays
-        |> Enum.flat_map(fn r ->
-          players = get_in(r.parsed_data, ["header", "players"]) || []
-          classifications = r.parsed_data["classifications"] || []
+  defp opening_frequencies(rows) do
+    rows
+    |> Enum.map(fn
+      %{slot: 0} = r -> {r.tag_a, r.name_a}
+      r -> {r.tag_b, r.name_b}
+    end)
+    |> Enum.reject(fn {tag, _name} -> is_nil(tag) end)
+    |> Enum.group_by(fn {tag, _name} -> tag end)
+    |> Enum.map(fn {tag, [{_tag, name} | _] = list} ->
+      %{tag: tag, name: name, count: length(list)}
+    end)
+    |> Enum.sort_by(& &1.count, :desc)
+  end
 
-          players
-          |> Enum.with_index()
-          |> Enum.filter(fn {p, _i} -> p["name"] == player_name end)
-          |> Enum.map(fn {_p, i} -> Enum.at(classifications, i) end)
-          |> Enum.reject(&is_nil/1)
-        end)
-        |> Enum.group_by(fn c -> c["tag"] end)
-        |> Enum.map(fn {tag, list} ->
-          sample = List.first(list)
-          %{tag: tag, name: sample["name"], count: length(list)}
-        end)
-        |> Enum.sort_by(& &1.count, :desc)
-
-      # Matchup winrates from replay metadata.
-      matchup_stats =
-        player_replays
-        |> Enum.filter(fn r -> r.parsed_data["metadata"] != nil end)
-        |> Enum.group_by(fn r ->
-          get_in(r.parsed_data, ["metadata", "matchup", "code"])
-        end)
-        |> Enum.reject(fn {k, _} -> is_nil(k) end)
-        |> Enum.map(fn {matchup, replays_in_mu} ->
-          wins =
-            Enum.count(replays_in_mu, fn r ->
-              get_in(r.parsed_data, ["metadata", "result", "player_name"]) == player_name
-            end)
-
-          total = length(replays_in_mu)
-
-          %{
-            matchup: matchup,
-            wins: wins,
-            losses: total - wins,
-            total: total,
-            winrate: if(total > 0, do: Float.round(wins / total * 100, 1), else: 0.0)
-          }
-        end)
-        |> Enum.sort_by(& &1.total, :desc)
-
-      # Skill profile from most recent replay.
-      skill_profile =
-        player_replays
-        |> List.first()
-        |> then(fn r ->
-          profiles = r.parsed_data["skill_profiles"] || []
-          players = get_in(r.parsed_data, ["header", "players"]) || []
-
-          idx =
-            Enum.find_index(players, fn p -> p["name"] == player_name end)
-
-          if idx, do: Enum.at(profiles, idx), else: nil
-        end)
+  defp matchup_winrates(rows, player_name) do
+    rows
+    |> Enum.reject(&is_nil(&1.matchup))
+    |> Enum.group_by(& &1.matchup)
+    |> Enum.map(fn {matchup, in_mu} ->
+      wins = Enum.count(in_mu, &(&1.winner_name == player_name))
+      total = length(in_mu)
 
       %{
-        replay_count: length(player_replays),
-        openings: openings,
-        matchup_winrates: matchup_stats,
-        skill_profile: skill_profile
+        matchup: matchup,
+        wins: wins,
+        losses: total - wins,
+        total: total,
+        winrate: Float.round(wins / total * 100, 1)
       }
+    end)
+    |> Enum.sort_by(& &1.total, :desc)
+  end
+
+  defp latest_skill_profile([]), do: nil
+
+  defp latest_skill_profile([latest | _]) do
+    json = if latest.slot == 0, do: latest.skill_a, else: latest.skill_b
+    decode_json(json)
+  end
+
+  defp decode_json(nil), do: nil
+  defp decode_json(map) when is_map(map), do: map
+
+  defp decode_json(json) when is_binary(json) do
+    case Jason.decode(json) do
+      {:ok, value} -> value
+      {:error, _} -> nil
     end
   end
 

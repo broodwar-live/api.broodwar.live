@@ -10,6 +10,12 @@ defmodule Broodwar.MixProject do
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       deps: deps(),
+      releases: [
+        broodwar: [
+          include_executables_for: [:unix],
+          applications: [runtime_tools: :permanent]
+        ]
+      ],
       listeners: [Phoenix.CodeReloader]
     ]
   end
@@ -30,7 +36,6 @@ defmodule Broodwar.MixProject do
       {:phoenix_ecto, "~> 4.5"},
       {:ecto_sql, "~> 3.13"},
       {:ecto_sqlite3, ">= 0.0.0"},
-      {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:jason, "~> 1.2"},
@@ -38,7 +43,9 @@ defmodule Broodwar.MixProject do
       {:bandit, "~> 1.5"},
       {:rustler, "~> 0.36.0"},
       {:req, "~> 0.5"},
-      {:oban, "~> 2.19"}
+      {:oban, "~> 2.19"},
+      {:hammer, "~> 7.0"},
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
     ]
   end
 

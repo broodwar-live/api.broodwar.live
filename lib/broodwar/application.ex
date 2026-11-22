@@ -16,6 +16,8 @@ defmodule Broodwar.Application do
       {Phoenix.PubSub, name: Broodwar.PubSub},
       {Oban, Application.fetch_env!(:broodwar, Oban)},
       Broodwar.Cache,
+      Broodwar.Ingestion.LiquipediaThrottle,
+      {Broodwar.RateLimit, clean_period: :timer.minutes(10)},
       # Start to serve requests, typically the last entry
       BroodwarWeb.Endpoint
     ]
@@ -34,7 +36,7 @@ defmodule Broodwar.Application do
     :ok
   end
 
-  defp skip_migrations?() do
+  defp skip_migrations? do
     # By default, sqlite migrations are run when using a release
     System.get_env("RELEASE_NAME") == nil
   end

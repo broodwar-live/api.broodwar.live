@@ -5,11 +5,61 @@ defmodule Broodwar.Ingestion.Liquipedia do
   Fetches StarCraft: Brood War tournament, player, and match data
   from Liquipedia's public MediaWiki API.
 
-  Rate limited to 1 request per 2 seconds as per Liquipedia's terms.
+  Follows the Liquipedia API terms: a descriptive User-Agent, gzip, and
+  pacing through `Broodwar.Ingestion.LiquipediaThrottle` (1 request / 2 s,
+  `action=parse` 1 / 30 s, node-wide). Requests are never retried
+  automatically; a 403/429 means we are being limited and callers must stop.
+
+  Content is CC-BY-SA 3.0; store the page and revision with anything
+  derived from it (see `get_page_revision/1`).
   """
 
+  alias Broodwar.Ingestion.LiquipediaThrottle
+
   @base_url "https://liquipedia.net/starcraft/api.php"
-  @user_agent "broodwar.live/0.1 (https://github.com/broodwar-live; community@broodwar.live)"
+  @wiki_url "https://liquipedia.net/starcraft/"
+  @user_agent "broodwar.live-bot/1.0 (https://broodwar.live; contact via github.com/broodwar-live)"
+
+  @doc "Public URL of a wiki page."
+  @spec page_url(String.t()) :: String.t()
+  def page_url(title), do: @wiki_url <> URI.encode(String.replace(title, " ", "_"))
+
+  @doc "Permanent URL of a specific page revision."
+  @spec revision_url(integer()) :: String.t()
+  def revision_url(revision_id), do: @wiki_url <> "index.php?oldid=#{revision_id}"
+
+  @doc """
+  Fetches a page's current wikitext with its revision id, following
+  redirects. Returns `{:ok, %{title, revision_id, content}}` where `title`
+  is the canonical page title.
+  """
+  @spec get_page_revision(String.t()) ::
+          {:ok, %{title: String.t(), revision_id: integer(), content: String.t()}}
+          | {:error, term()}
+  def get_page_revision(title) do
+    params = %{
+      action: "query",
+      titles: title,
+      prop: "revisions",
+      rvprop: "content|ids",
+      rvslots: "main",
+      redirects: 1,
+      format: "json"
+    }
+
+    with {:ok, %{"query" => %{"pages" => pages}}} <- api_request(params) do
+      case pages |> Map.values() |> List.first() do
+        %{
+          "title" => canonical,
+          "revisions" => [%{"revid" => revid, "slots" => %{"main" => %{"*" => content}}} | _]
+        } ->
+          {:ok, %{title: canonical, revision_id: revid, content: content}}
+
+        _ ->
+          {:error, :page_not_found}
+      end
+    end
+  end
 
   @doc """
   Fetches raw wikitext content for a page.
@@ -42,7 +92,55 @@ defmodule Broodwar.Ingestion.Liquipedia do
   end
 
   @doc """
-  Fetches parsed HTML for a page (rate limited to 1 req/30s).
+  Fetches the current wikitext of up to 50 pages in ONE request (the
+  MediaWiki limit for `titles`). Returns `{:ok, %{requested_title =>
+  content}}`; missing pages are left out. Redirects are followed.
+  """
+  @spec get_pages([String.t()]) :: {:ok, %{String.t() => String.t()}} | {:error, term()}
+  def get_pages(titles) when length(titles) in 1..50 do
+    params = %{
+      action: "query",
+      titles: Enum.join(titles, "|"),
+      prop: "revisions",
+      rvprop: "content",
+      rvslots: "main",
+      redirects: 1,
+      format: "json"
+    }
+
+    with {:ok, %{"query" => query}} <- api_request(params) do
+      renames =
+        Map.new((query["normalized"] || []) ++ (query["redirects"] || []), fn r ->
+          {r["from"], r["to"]}
+        end)
+
+      contents =
+        for {_id, %{"title" => title, "revisions" => [rev | _]}} <- query["pages"] || %{},
+            into: %{},
+            do: {title, get_in(rev, ["slots", "main", "*"])}
+
+      found =
+        titles
+        |> Enum.map(&{&1, contents[follow(&1, renames, 3)]})
+        |> Enum.filter(fn {_title, content} -> is_binary(content) end)
+        |> Map.new()
+
+      {:ok, found}
+    end
+  end
+
+  defp follow(title, _renames, 0), do: title
+
+  defp follow(title, renames, hops) do
+    case renames[title] do
+      nil -> title
+      next -> follow(next, renames, hops - 1)
+    end
+  end
+
+  @doc """
+  Fetches parsed HTML for a page (throttled to 1 req/30s). Prefer
+  `get_page_revision/1`; parse is expensive for Liquipedia.
   """
   def get_parsed_page(title) do
     params = %{
@@ -145,8 +243,7 @@ defmodule Broodwar.Ingestion.Liquipedia do
           maps:
             1..7
             |> Enum.map(fn i -> fields["map#{i}"] end)
-            |> Enum.reject(&is_nil/1)
-            |> Enum.reject(&(&1 == "")),
+            |> Enum.reject(&(&1 in [nil, ""])),
           previous: fields["previous"],
           next: fields["next"],
           participants: extract_participants(wikitext),
@@ -200,64 +297,53 @@ defmodule Broodwar.Ingestion.Liquipedia do
   end
 
   defp extract_match_blocks(wikitext) do
-    # Track current context (group name, round) as we scan
-    lines = String.split(wikitext, "\n")
-
     {matches, _ctx} =
-      Enum.reduce(lines, {[], %{section: nil, round: nil}}, fn line, {acc, ctx} ->
+      wikitext
+      |> String.split("\n")
+      |> Enum.reduce({[], %{section: nil, round: nil}}, fn line, {acc, ctx} ->
         trimmed = String.trim(line)
-
-        # Track section headers (===Group A===, ===Bracket===)
-        ctx =
-          case Regex.run(~r/^===+\s*(.+?)\s*===+$/, trimmed) do
-            [_, section] -> %{ctx | section: section}
-            _ -> ctx
-          end
-
-        # Track matchlist titles
-        ctx =
-          case Regex.run(~r/\{\{Matchlist\|.*?title=([^|}]+)/, trimmed) do
-            [_, title] -> %{ctx | section: String.trim(title)}
-            _ -> ctx
-          end
-
-        # Track round headers (R1M1header=Quarterfinals)
-        ctx =
-          case Regex.run(~r/\|(?:M\d+header|R\d+M\d+header)=(.+)$/, trimmed) do
-            [_, round] -> %{ctx | round: String.trim(round)}
-            _ -> ctx
-          end
-
-        # Track bracket round headers
-        ctx =
-          case Regex.run(~r/\|R\d+M\d+header=(.+)$/, trimmed) do
-            [_, round] -> %{ctx | round: String.trim(round)}
-            _ -> ctx
-          end
-
-        # Detect match start
-        if String.contains?(trimmed, "={{Match") do
-          context = [ctx.section, ctx.round] |> Enum.reject(&is_nil/1) |> Enum.join(" — ")
-          # Collect the match block content
-          {[{context, ""} | acc], ctx}
-        else
-          # Append line to current match block if we're in one
-          case acc do
-            [{context, block} | rest] when block != nil ->
-              if String.starts_with?(trimmed, "}}") and not String.contains?(block, "opponent1") do
-                # Empty/incomplete block, skip
-                {rest, ctx}
-              else
-                {[{context, block <> "\n" <> line} | rest], ctx}
-              end
-
-            _ ->
-              {acc, ctx}
-          end
-        end
+        ctx = update_match_context(ctx, trimmed)
+        {accumulate_match_line(acc, ctx, line, trimmed), ctx}
       end)
 
     Enum.reverse(matches)
+  end
+
+  # Track the current section (===Group A===, Matchlist titles) and round
+  # (R1M1header=Quarterfinals) so each match knows where it was played.
+  defp update_match_context(ctx, trimmed) do
+    ctx
+    |> put_context_match(:section, ~r/^===+\s*(.+?)\s*===+$/, trimmed)
+    |> put_context_match(:section, ~r/\{\{Matchlist\|.*?title=([^|}]+)/, trimmed)
+    |> put_context_match(:round, ~r/\|(?:M\d+header|R\d+M\d+header)=(.+)$/, trimmed)
+  end
+
+  defp put_context_match(ctx, key, regex, trimmed) do
+    case Regex.run(regex, trimmed) do
+      [_, value] -> Map.put(ctx, key, String.trim(value))
+      _ -> ctx
+    end
+  end
+
+  defp accumulate_match_line(acc, ctx, line, trimmed) do
+    cond do
+      String.contains?(trimmed, "={{Match") ->
+        context = [ctx.section, ctx.round] |> Enum.reject(&is_nil/1) |> Enum.join(" — ")
+        [{context, ""} | acc]
+
+      acc == [] ->
+        acc
+
+      true ->
+        [{context, block} | rest] = acc
+
+        # Drop empty/incomplete blocks once they close.
+        if String.starts_with?(trimmed, "}}") and not String.contains?(block, "opponent1") do
+          rest
+        else
+          [{context, block <> "\n" <> line} | rest]
+        end
+    end
   end
 
   defp clean_date(nil), do: nil
@@ -272,45 +358,46 @@ defmodule Broodwar.Ingestion.Liquipedia do
 
   @doc false
   def extract_bracket_placements(wikitext) do
-    # Find the highest round number in the bracket (finals)
-    rounds = Regex.scan(~r/\|R(\d+)M1=\{\{Match/, wikitext)
-    max_round = rounds |> Enum.map(fn [_, r] -> String.to_integer(r) end) |> Enum.max(fn -> 0 end)
+    # The highest round number in the bracket is the final.
+    max_round =
+      ~r/\|R(\d+)M1=\{\{Match/
+      |> Regex.scan(wikitext)
+      |> Enum.map(fn [_, r] -> String.to_integer(r) end)
+      |> Enum.max(fn -> 0 end)
 
-    if max_round > 0 do
-      # Extract the finals match block by splitting from R{max}M1 marker
-      marker = "|R#{max_round}M1={{Match"
-
-      case String.split(wikitext, marker, parts: 2) do
-        [_, rest] ->
-          # Take content until the next bracket marker or end of bracket
-          match_block = rest |> String.split(~r/\n\|R\d+M\d+=|\n\}\}\n/, parts: 2) |> List.first("")
-
-          # Extract opponents
-          opponents = Regex.scan(~r/\{\{1Opponent\|([^}|]+)/, match_block)
-          # Extract map winners
-          map_wins = Regex.scan(~r/\{\{Map\|winner=(\d)/, match_block)
-                     |> Enum.map(fn [_, w] -> String.to_integer(w) end)
-
-          case opponents do
-            [[_, p1], [_, p2] | _] ->
-              p1_wins = Enum.count(map_wins, &(&1 == 1))
-              p2_wins = Enum.count(map_wins, &(&1 == 2))
-
-              if p1_wins >= p2_wins do
-                %{first: String.trim(p1), second: String.trim(p2)}
-              else
-                %{first: String.trim(p2), second: String.trim(p1)}
-              end
-
-            _ ->
-              %{}
-          end
-
-        _ ->
-          %{}
-      end
+    with true <- max_round > 0,
+         [_, rest] <- String.split(wikitext, "|R#{max_round}M1={{Match", parts: 2) do
+      # Take content until the next bracket marker or end of bracket.
+      rest
+      |> String.split(~r/\n\|R\d+M\d+=|\n\}\}\n/, parts: 2)
+      |> List.first("")
+      |> final_placements()
     else
-      %{}
+      _ -> %{}
+    end
+  end
+
+  defp final_placements(match_block) do
+    opponents = Regex.scan(~r/\{\{1Opponent\|([^}|]+)/, match_block)
+
+    map_wins =
+      ~r/\{\{Map\|winner=(\d)/
+      |> Regex.scan(match_block)
+      |> Enum.map(fn [_, w] -> String.to_integer(w) end)
+
+    case opponents do
+      [[_, p1], [_, p2] | _] ->
+        p1_wins = Enum.count(map_wins, &(&1 == 1))
+        p2_wins = Enum.count(map_wins, &(&1 == 2))
+
+        if p1_wins >= p2_wins do
+          %{first: String.trim(p1), second: String.trim(p2)}
+        else
+          %{first: String.trim(p2), second: String.trim(p1)}
+        end
+
+      _ ->
+        %{}
     end
   end
 
@@ -337,10 +424,17 @@ defmodule Broodwar.Ingestion.Liquipedia do
     end
   end
 
-  defp find_balanced_end(<<"}}", rest::binary>>, 1, acc), do: acc
-  defp find_balanced_end(<<"}}", rest::binary>>, depth, acc), do: find_balanced_end(rest, depth - 1, acc <> "}}")
-  defp find_balanced_end(<<"{{", rest::binary>>, depth, acc), do: find_balanced_end(rest, depth + 1, acc <> "{{")
-  defp find_balanced_end(<<c::utf8, rest::binary>>, depth, acc), do: find_balanced_end(rest, depth, acc <> <<c::utf8>>)
+  defp find_balanced_end(<<"}}", _rest::binary>>, 1, acc), do: acc
+
+  defp find_balanced_end(<<"}}", rest::binary>>, depth, acc),
+    do: find_balanced_end(rest, depth - 1, acc <> "}}")
+
+  defp find_balanced_end(<<"{{", rest::binary>>, depth, acc),
+    do: find_balanced_end(rest, depth + 1, acc <> "{{")
+
+  defp find_balanced_end(<<c::utf8, rest::binary>>, depth, acc),
+    do: find_balanced_end(rest, depth, acc <> <<c::utf8>>)
+
   defp find_balanced_end("", _depth, acc), do: acc
 
   defp parse_template_fields(content) do
@@ -418,73 +512,10 @@ defmodule Broodwar.Ingestion.Liquipedia do
     |> Enum.uniq()
   end
 
-  @doc """
-  Fetches the image filename from a player's Liquipedia page infobox.
-  """
-  def fetch_player_image_filename(page_title) do
-    with {:ok, wikitext} <- get_page(page_title) do
-      case Regex.run(~r/\|image\s*=\s*(.+)$/m, wikitext) do
-        [_, filename] -> {:ok, String.trim(filename)}
-        _ -> {:error, :no_image}
-      end
-    end
-  end
-
-  @doc """
-  Gets the actual URL for a Liquipedia image file.
-  """
-  def get_image_url(filename) do
-    params = %{
-      action: "query",
-      titles: "File:#{filename}",
-      prop: "imageinfo",
-      iiprop: "url",
-      format: "json"
-    }
-
-    case api_request(params) do
-      {:ok, %{"query" => %{"pages" => pages}}} ->
-        page = pages |> Map.values() |> List.first()
-
-        case get_in(page, ["imageinfo", Access.at(0), "url"]) do
-          nil -> {:error, :no_url}
-          url -> {:ok, url}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  @doc """
-  Downloads an image from a URL and saves it to the given path.
-  """
-  def download_image(url, dest_path) do
-    case Req.get(url,
-           headers: [
-             {"user-agent", @user_agent}
-           ],
-           max_redirects: 5,
-           decode_body: false
-         ) do
-      {:ok, %Req.Response{status: 200, body: body}} ->
-        File.mkdir_p!(Path.dirname(dest_path))
-        File.write!(dest_path, body)
-        {:ok, dest_path}
-
-      {:ok, %Req.Response{status: status}} ->
-        {:error, {:http_error, status}}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
   # -- HTTP --
 
   defp api_request(params) do
-    # Rate limit: sleep briefly to respect Liquipedia's 1 req/2s policy
-    Process.sleep(2_100)
+    LiquipediaThrottle.wait(if params[:action] == "parse", do: :parse, else: :query)
 
     case Req.get(@base_url,
            params: params,
@@ -492,10 +523,14 @@ defmodule Broodwar.Ingestion.Liquipedia do
              {"user-agent", @user_agent},
              {"accept-encoding", "gzip"}
            ],
+           retry: false,
            decode_body: :json
          ) do
       {:ok, %Req.Response{status: 200, body: body}} when is_map(body) ->
         {:ok, body}
+
+      {:ok, %Req.Response{status: status}} when status in [403, 429] ->
+        {:error, {:rate_limited, status}}
 
       {:ok, %Req.Response{status: status}} ->
         {:error, {:http_error, status}}

@@ -10,6 +10,8 @@ defmodule Broodwar.Players.Player do
     field :race, :string
     field :country, :string
     field :rating, :integer
+    field :rated_games, :integer, default: 0
+    field :last_played_at, :utc_datetime
     field :birth_date, :string
     field :team, :string
     field :status, :string, default: "active"
@@ -17,18 +19,31 @@ defmodule Broodwar.Players.Player do
     field :liquipedia_page, :string
     field :liquipedia_data, :map, default: %{}
 
+    has_many :player_aliases, Broodwar.Players.PlayerAlias
+
     timestamps()
   end
 
   @required_fields [:name]
   @optional_fields [
-    :real_name, :real_name_ko, :aliases, :race, :country, :rating,
-    :birth_date, :team, :status, :image_url, :liquipedia_page, :liquipedia_data
+    :real_name,
+    :real_name_ko,
+    :aliases,
+    :race,
+    :country,
+    :birth_date,
+    :team,
+    :status,
+    :image_url,
+    :liquipedia_page,
+    :liquipedia_data
   ]
   @valid_races ~w(T P Z R)
 
   @doc false
   def changeset(player, attrs) do
+    # `rating`, `rated_games` and `last_played_at` are derived; only
+    # Broodwar.Ratings writes them.
     player
     |> cast(attrs, @required_fields ++ @optional_fields)
     |> validate_required(@required_fields)
@@ -43,7 +58,10 @@ defmodule Broodwar.Players.Player do
       {:ok, birth} ->
         today = Date.utc_today()
         years = today.year - birth.year
-        if Date.compare(Date.new!(today.year, birth.month, birth.day), today) == :gt, do: years - 1, else: years
+
+        if Date.compare(Date.new!(today.year, birth.month, birth.day), today) == :gt,
+          do: years - 1,
+          else: years
 
       _ ->
         nil

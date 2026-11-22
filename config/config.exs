@@ -24,12 +24,39 @@ config :broodwar, Oban,
   prefix: false,
   notifier: Oban.Notifiers.PG,
   peer: false,
-  queues: [default: 10, ingestion: 2]
+  queues: [default: 10, ingestion: 1],
+  plugins: [
+    {Oban.Plugins.Pruner, max_age: 60 * 60 * 24 * 7},
+    {Oban.Plugins.Cron, crontab: [{"*/3 * * * *", Broodwar.Ingestion.StreamPoll}]}
+  ]
 
-# Twitch Helix API credentials (override in runtime.exs or env vars).
+# /api/rankings: players need this many rated games, the last one within
+# `active_days`, to be listed.
+config :broodwar, :rankings, min_games: 20, active_days: 365
+
+# Base URL of the static site, which hosts player images.
+config :broodwar, :static_site_url, "https://broodwar.live"
+
+# Per-client-IP rate limits: bucket => {limit, window_ms}.
+config :broodwar, :rate_limits,
+  api: {600, :timer.minutes(1)},
+  uploads: {10, :timer.hours(1)}
+
+# Header carrying the real client IP behind a proxy (set in prod for Fly).
+config :broodwar, :client_ip_header, nil
+
+# Bearer token for /api/admin/* (set ADMIN_API_KEY in runtime.exs/env).
+config :broodwar, :admin_api_key, nil
+
+# Twitch Helix API credentials (read from env in config/runtime.exs).
 config :broodwar, :twitch,
-  client_id: System.get_env("TWITCH_CLIENT_ID", ""),
-  client_secret: System.get_env("TWITCH_CLIENT_SECRET", ""),
+  client_id: "",
+  client_secret: "",
   bw_game_id: "1466"
+
+# SOOP (AfreecaTV) Open API. Requires a registered client_id from
+# developers.sooplive.co.kr; polling is skipped until both are set
+# (read from env in config/runtime.exs).
+config :broodwar, :soop, client_id: "", category: ""
 
 import_config "#{config_env()}.exs"

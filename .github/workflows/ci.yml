@@ -37,9 +37,13 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             native/replay_parser/target
-          key: ${{ runner.os }}-mix-${{ env.ELIXIR_VERSION }}-${{ hashFiles('mix.lock') }}-${{ hashFiles('native/replay_parser/Cargo.lock') }}
+            priv/native
+          # _build/*/lib/broodwar/priv is a symlink to ./priv, so the compiled
+          # NIF lives in priv/native. Without it a restored _build looks up to
+          # date, Rustler does not rebuild, and the NIF fails to load.
+          key: ${{ runner.os }}-mix-v2-${{ env.ELIXIR_VERSION }}-${{ hashFiles('mix.lock') }}-${{ hashFiles('native/replay_parser/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-mix-${{ env.ELIXIR_VERSION }}-
+            ${{ runner.os }}-mix-v2-${{ env.ELIXIR_VERSION }}-
 
       - run: mix deps.get
       - run: mix format --check-formatted

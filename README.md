@@ -46,7 +46,7 @@ All endpoints are under `/api` and follow the [API conventions](https://github.c
 
 ```
 GET  /api/health                     # Liveness + DB check (used by Fly)
-GET  /api/players                    # ?race= &status= &search=
+GET  /api/players                    # ?race= &status= &search= &liquipedia_page=
 GET  /api/players/:id
 GET  /api/players/:id/matches        # Series with games + source, paginated
 GET  /api/players/:id/ratings        # Elo history, one point per rated game

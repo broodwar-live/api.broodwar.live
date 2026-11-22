@@ -45,7 +45,7 @@
 
 ```
 GET  /api/health                     # 상태 + DB 확인 (Fly 헬스체크)
-GET  /api/players                    # ?race= &status= &search=
+GET  /api/players                    # ?race= &status= &search= &liquipedia_page=
 GET  /api/players/:id
 GET  /api/players/:id/matches        # 시리즈 + 세트 + 출처, 페이지네이션
 GET  /api/players/:id/ratings        # Elo 기록 (경기당 한 점)

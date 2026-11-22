@@ -61,8 +61,10 @@ defmodule Broodwar.Ingestion.ReplayImport do
   # replays to known players (resolved through aliases; unknown or ambiguous
   # names are reported, never created). Ratings are recomputed once at the end.
   defp import_file(path) do
+    opts = [file_path: path, source: "import"]
+
     with {:ok, data} <- File.read(path),
-         {:ok, replay, _status} <- Replays.parse_and_save(data, file_path: path, source: "import"),
+         {:ok, replay, _status} <- Replays.parse_and_save(data, opts),
          {:ok, replay} <- Replays.link_and_rate(replay, %{}, recompute: false) do
       {:ok, replay.id}
     else

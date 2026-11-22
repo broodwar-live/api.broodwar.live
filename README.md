@@ -45,7 +45,7 @@ What it does:
 All endpoints are under `/api` and follow the [API conventions](https://github.com/broodwar-live/.claude/blob/main/rules/api.md). Errors look like `{"error": {"code": "NOT_FOUND", "message": "..."}}`. Lists take `?page=` and `?per_page=` (default 50, max 200).
 
 ```
-GET  /api/health                     # Liveness + DB check (used by Fly)
+GET  /api/health                     # Liveness + DB check (used by the deploy health check)
 GET  /api/players                    # ?race= &status= &search= &liquipedia_page=
 GET  /api/players/:id
 GET  /api/players/:id/matches        # Series with games + source, paginated
@@ -53,7 +53,7 @@ GET  /api/players/:id/ratings        # Elo history, one point per rated game
 GET  /api/players/:id/stats          # Series record + replay-derived stats
 GET  /api/matches                    # ?tournament_id= &matchup=
 GET  /api/head_to_head               # ?player_a=ID &player_b=ID
-GET  /api/rankings                   # ?min_games= &active_days= (defaults in config)
+GET  /api/rankings                   # ?scene=korea|international &min_games= &active_days=
 GET  /api/replays                    # Summaries only (no parsed_data)
 GET  /api/replays/:id                # Full parsed replay
 POST /api/replays                    # Multipart "file" upload (see below)
@@ -158,43 +158,37 @@ Backfilling history: run `ingest_matches` page by page, or pass several `--tourn
 | Env var | Purpose | Default |
 |---|---|---|
 | `SECRET_KEY_BASE` | Required in prod (`mix phx.gen.secret`) | — |
-| `DATABASE_PATH` | SQLite file | `/data/broodwar.db` (prod) |
+| `DATABASE_PATH` | SQLite file | set in `Vela.toml` (prod) |
 | `PHX_HOST` | Public host | `api.broodwar.live` |
 | `ADMIN_API_KEY` | Bearer token for `/api/admin/*`; admin routes are disabled when unset | unset |
-| `CLIENT_IP_HEADER` | Header with the real client IP behind the proxy | `fly-client-ip` (prod) |
+| `CLIENT_IP_HEADER` | Header with the real client IP behind the proxy | `cf-connecting-ip` (prod) |
 | `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | Twitch polling; skipped when unset | unset |
 | `SOOP_CLIENT_ID` / `SOOP_CATEGORY` | SOOP (AfreecaTV) polling; skipped when unset | unset |
 | `STATIC_SITE_URL` | Base for player image URLs | `https://broodwar.live` |
 
 SOOP note: the old `openapi.afreecatv.com/broad/search` endpoint returns 404. SOOP's `openapi.sooplive.co.kr/broad/list` requires a `client_id` registered at [developers.sooplive.co.kr](https://developers.sooplive.co.kr), plus the StarCraft category number. Until both are set, SOOP polling is skipped. The request shape is based on SOOP's public Open API and is unverified without a key.
 
-## Deployment (Fly.io)
+## Deployment (vela)
 
-The `Dockerfile` builds the NIF and an Elixir release; `fly.toml` runs one machine in `nrt` (Tokyo, the closest Fly region to Korea) with SQLite on a volume at `/data`. Migrations run automatically on boot.
+The API runs as one BEAM release on a Linux server managed by [vela](https://github.com/raskell-io/vela). `Vela.toml` describes it: the release is built on the server (including the Rust NIF), SQLite lives in the app's persistent data directory, and deploys are sequential so two instances never share the database. Migrations run automatically on boot.
+
+The server address is not committed. Pass it to every command with `--server user@host`.
 
 ```bash
-# 1. Create the app without deploying (keep fly.toml; rename if broodwar-api is taken)
-fly launch --no-deploy --copy-config --name broodwar-api --region nrt
+# 1. Secrets (once)
+vela secret set broodwar-api SECRET_KEY_BASE=... --server user@host    # mix phx.gen.secret
+vela secret set broodwar-api ADMIN_API_KEY=... --server user@host      # optional: enables /api/admin/*
+vela secret set broodwar-api TWITCH_CLIENT_ID=... TWITCH_CLIENT_SECRET=... --server user@host   # optional
+vela secret set broodwar-api SOOP_CLIENT_ID=... SOOP_CATEGORY=... --server user@host            # optional
 
-# 2. Volume for SQLite (one machine only; SQLite can't be shared)
-fly volumes create broodwar_data --region nrt --size 1
-
-# 3. Secrets
-fly secrets set SECRET_KEY_BASE=$(mix phx.gen.secret) ADMIN_API_KEY=$(openssl rand -hex 32)
-fly secrets set TWITCH_CLIENT_ID=... TWITCH_CLIENT_SECRET=...      # optional
-fly secrets set SOOP_CLIENT_ID=... SOOP_CATEGORY=...               # optional
-
-# 4. Deploy and check
-fly deploy
-curl https://broodwar-api.fly.dev/api/health
-
-# 5. Custom domain
-fly certs add api.broodwar.live
+# 2. Deploy the committed HEAD and check it
+vela deploy --server user@host
+vela status --server user@host
 ```
 
-In Cloudflare DNS for `broodwar.live`, add a `CNAME` record `api` → `broodwar-api.fly.dev` set to **DNS only** (grey cloud). Fly issues the TLS certificate and sets `Fly-Client-IP`. Proxying through Cloudflare (orange cloud) would make every client look like a Cloudflare IP to the rate limiter, and needs extra certificate setup. Then run `fly certs check api.broodwar.live`.
+In Cloudflare DNS for `broodwar.live`, add an `A` record `api` → the server's IP, **proxied** (orange cloud), with SSL mode Full (strict) and Authenticated Origin Pulls enabled for the zone. Cloudflare passes the real client IP in `CF-Connecting-IP`, which the rate limiter reads (`CLIENT_IP_HEADER`). That header is only trustworthy while the origin accepts nothing but Cloudflare.
 
-Backups: the database is a single file on the volume. Fly takes daily volume snapshots; for off-site copies, use `sqlite3 /data/broodwar.db ".backup ..."` via `fly ssh console`.
+Backups: the database is a single file, `/var/vela/apps/broodwar-api/data/broodwar.db`. For a consistent copy, run `sqlite3 broodwar.db ".backup ..."` on the server.
 
 ## Related Projects
 

@@ -39,7 +39,7 @@ if admin_api_key = System.get_env("ADMIN_API_KEY") do
 end
 
 if config_env() == :prod do
-  # On Fly the SQLite file lives on the volume mounted at /data.
+  # The SQLite file lives in the app's persistent data directory (set by Vela.toml).
   database_path = System.get_env("DATABASE_PATH", "/data/broodwar.db")
 
   config :broodwar, Broodwar.Repo,
@@ -62,8 +62,10 @@ if config_env() == :prod do
 
   host = System.get_env("PHX_HOST", "api.broodwar.live")
 
-  # Behind Fly's proxy the real client IP arrives in Fly-Client-IP.
-  config :broodwar, :client_ip_header, System.get_env("CLIENT_IP_HEADER", "fly-client-ip")
+  # The API sits behind Cloudflare, which passes the real client IP in
+  # CF-Connecting-IP. Only trust it while the origin accepts nothing but
+  # Cloudflare (authenticated origin pulls); otherwise clients can forge it.
+  config :broodwar, :client_ip_header, System.get_env("CLIENT_IP_HEADER", "cf-connecting-ip")
 
   config :broodwar, :static_site_url, System.get_env("STATIC_SITE_URL", "https://broodwar.live")
 
@@ -72,7 +74,7 @@ if config_env() == :prod do
   config :broodwar, BroodwarWeb.Endpoint,
     url: [host: host, port: 443, scheme: "https"],
     http: [
-      # Bind on all IPv4 and IPv6 interfaces (Fly's proxy uses IPv6).
+      # Bind on all IPv4 and IPv6 interfaces; the reverse proxy connects locally.
       ip: {0, 0, 0, 0, 0, 0, 0, 0}
     ],
     secret_key_base: secret_key_base

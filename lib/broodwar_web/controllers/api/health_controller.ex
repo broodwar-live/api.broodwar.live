@@ -4,7 +4,7 @@ defmodule BroodwarWeb.Api.HealthController do
   alias Ecto.Adapters.SQL
 
   @doc """
-  GET /api/health — liveness/readiness probe for Fly. Checks the database
+  GET /api/health — liveness/readiness probe for the deploy tool. Checks the database
   is reachable. Excluded from `force_ssl` so the internal plain-HTTP health
   check is not redirected.
   """

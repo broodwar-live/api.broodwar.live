@@ -32,7 +32,12 @@ config :broodwar, Oban,
 
 # /api/rankings: players need this many rated games, the last one within
 # `active_days`, to be listed.
-config :broodwar, :rankings, min_games: 20, active_days: 365
+config :broodwar, :rankings,
+  min_games: 20,
+  active_days: 365,
+  # Liquipedia page-title prefixes of international (non-Korean) leagues;
+  # see Broodwar.Ratings.rankings/1.
+  international_pages: ["Bombastic StarLeague"]
 
 # Base URL of the static site, which hosts player images.
 config :broodwar, :static_site_url, "https://broodwar.live"
@@ -42,7 +47,7 @@ config :broodwar, :rate_limits,
   api: {600, :timer.minutes(1)},
   uploads: {10, :timer.hours(1)}
 
-# Header carrying the real client IP behind a proxy (set in prod for Fly).
+# Header carrying the real client IP behind a proxy (set in prod, see runtime.exs).
 config :broodwar, :client_ip_header, nil
 
 # Bearer token for /api/admin/* (set ADMIN_API_KEY in runtime.exs/env).

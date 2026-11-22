@@ -2,8 +2,8 @@ defmodule BroodwarWeb.Plugs.ClientIP do
   @moduledoc """
   Resolves the real client IP into `conn.assigns.client_ip`.
 
-  Behind Fly's proxy `conn.remote_ip` is the proxy address, so the header
-  named by `config :broodwar, :client_ip_header` (e.g. `"fly-client-ip"`) is
+  Behind a reverse proxy `conn.remote_ip` is the proxy address, so the header
+  named by `config :broodwar, :client_ip_header` (e.g. `"cf-connecting-ip"`) is
   used when configured. It is ignored otherwise, since clients can forge it.
   """
   @behaviour Plug

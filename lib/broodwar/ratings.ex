@@ -205,7 +205,15 @@ defmodule Broodwar.Ratings do
   Current ratings of active, established players.
 
   Options: `:min_games` and `:active_days` (defaults from
-  `config :broodwar, :rankings`), plus pagination.
+  `config :broodwar, :rankings`), `:scene`, plus pagination.
+
+  `:scene` is `"korea"` or `"international"`. The Korean leagues and the
+  international ones share almost no players, so ratings are only
+  comparable inside a scene; a single list would rank the two against
+  each other on no evidence. A player belongs to the international scene
+  when most of their games come from international league pages
+  (`config :broodwar, :rankings, international_pages: [...]`, matched as
+  page-title prefixes), and to the Korean scene otherwise.
   """
   def rankings(opts \\ []) do
     {min_games, active_days} = ranking_criteria(opts)
@@ -215,8 +223,49 @@ defmodule Broodwar.Ratings do
       where: not is_nil(p.rating) and p.rated_games >= ^min_games and p.last_played_at >= ^cutoff,
       order_by: [desc: p.rating, asc: p.id]
     )
+    |> in_scene(opts[:scene])
     |> Broodwar.Pagination.paginate(opts)
     |> Repo.all()
+  end
+
+  @scenes ~w(korea international)
+
+  @doc "Scene names accepted by `rankings/1`."
+  def scenes, do: @scenes
+
+  defp in_scene(query, "international") do
+    ids = international_player_ids()
+    where(query, [p], p.id in ^ids)
+  end
+
+  defp in_scene(query, "korea") do
+    ids = international_player_ids()
+    where(query, [p], p.id not in ^ids)
+  end
+
+  defp in_scene(query, _scene), do: query
+
+  # Players with more than half of their games on international league pages.
+  defp international_player_ids do
+    prefixes =
+      :broodwar |> Application.get_env(:rankings, []) |> Keyword.get(:international_pages, [])
+
+    international =
+      Enum.reduce(prefixes, dynamic(false), fn prefix, acc ->
+        dynamic([s], ^acc or like(s.page, ^(prefix <> "%")))
+      end)
+
+    sides =
+      from(g in Game, select: %{pid: g.player_a_id, page: g.source_page})
+      |> union_all(^from(g in Game, select: %{pid: g.player_b_id, page: g.source_page}))
+
+    totals =
+      Map.new(Repo.all(from s in subquery(sides), group_by: s.pid, select: {s.pid, count()}))
+
+    from(s in subquery(sides), where: ^international, group_by: s.pid, select: {s.pid, count()})
+    |> Repo.all()
+    |> Enum.filter(fn {pid, n} -> n * 2 > Map.get(totals, pid, 0) end)
+    |> Enum.map(&elem(&1, 0))
   end
 
   @doc "Effective `{min_games, active_days}` for rankings."

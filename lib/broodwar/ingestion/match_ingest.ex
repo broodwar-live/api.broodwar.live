@@ -182,19 +182,22 @@ defmodule Broodwar.Ingestion.MatchIngest do
   end
 
   # The part of `tab` below this page, or nil if it belongs elsewhere.
-  # Renamed pages keep tab links under their old, shorter title
-  # ("2010 Korean Air OSL/…" on "2010 Korean Air OSL Season 1"), so a
-  # top-level page also owns sub-pages of a title it starts with.
-  defp own_subpage(tab, own, prefix) do
+  #
+  # Renamed pages keep tab links under their old title ("2009 Batoo OSL/…"
+  # on "2008-2009 Batoo OSL"), with the old title itself as the overview
+  # tab. So a top-level page also owns the sub-pages of any overview title
+  # in its own tab bar. A season page under a series ("ASL/22") does not:
+  # its bar may list sibling seasons.
+  defp own_subpage(tab, own, prefix, overviews) do
     if String.starts_with?(tab, prefix),
       do: String.replace_prefix(tab, prefix, ""),
-      else: renamed_subpage(tab, own)
+      else: renamed_subpage(tab, own, overviews)
   end
 
-  defp renamed_subpage(tab, own) do
+  defp renamed_subpage(tab, own, overviews) do
     with [base, rest] <- String.split(tab, "/", parts: 2),
          false <- String.contains?(own, "/"),
-         true <- String.length(base) >= 8 and String.starts_with?(own, base) do
+         true <- base in overviews do
       rest
     else
       _ -> nil
@@ -228,11 +231,13 @@ defmodule Broodwar.Ingestion.MatchIngest do
     own = String.downcase(title)
     prefix = own <> "/"
 
+    overviews = tabs |> Enum.map(&String.downcase/1) |> Enum.reject(&String.contains?(&1, "/"))
+
     linked =
       Enum.filter(tabs, fn tab ->
         tab = String.downcase(tab)
 
-        case own_subpage(tab, own, prefix) do
+        case own_subpage(tab, own, prefix, overviews) do
           nil -> false
           rest -> not Enum.any?(@non_result_tabs, &String.contains?(rest, &1))
         end

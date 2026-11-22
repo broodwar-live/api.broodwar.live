@@ -154,7 +154,8 @@ defmodule Broodwar.Ingestion.Match2Test do
                page: "Flash (Korean player)",
                race: "T",
                score: nil,
-               win: nil
+               win: nil,
+               advantage: 0
              }
 
       assert m.opponent2.race == "R"
@@ -272,6 +273,75 @@ defmodule Broodwar.Ingestion.Match2Test do
 
       assert result.matches == []
       assert [%{reason: :contradictory_result}] = result.skipped
+    end
+
+    test "parse_page/1 keeps the stated score when the map list disagrees with it" do
+      result =
+        page("""
+        {{Bracket|id=S
+        |R1M1={{Match|winner=2
+          |opponent1={{SoloOpponent|name=Light|race=t|score=0}}
+          |opponent2={{SoloOpponent|name=Kwanro|race=z|score=3|win=1}}
+          |map1={{Map|map=Match Point|winner=1}}
+          |map2={{Map|map=Fighting Spirit|winner=2}}
+          |map3={{Map|map=Odd-Eye|winner=2}}}}
+        |R1M2={{Match
+          |opponent1={{1Opponent|July|race=z|score=0}}
+          |opponent2={{1Opponent|YellOw|race=z|score=2}}
+          |map1={{Map|map=Requiem|winner=1}}
+          |map2={{Map|map=Bifrost 3|winner=1}}}}
+        }}
+        """)
+
+      assert result.skipped == []
+      assert [light, july] = result.matches
+      assert {light.score1, light.score2, light.winner} == {0, 3, 2}
+      assert {july.score1, july.score2, july.winner} == {0, 2, 2}
+      # The per-map winners cannot be right either: games are inferred.
+      assert Enum.all?(light.games ++ july.games, & &1.inferred)
+      assert length(light.games) == 3
+    end
+
+    test "parse_page/1 counts a grand-final advantage in the score but not as a game" do
+      result =
+        page("""
+        {{Bracket|id=G
+        |R1M1={{Match|bestof=9
+          |opponent1={{1Opponent|Mihu|advantage=1}}
+          |opponent2={{1Opponent|Dewalt}}
+          |map1={{Map|winner=2|map=Polypoid}}
+          |map2={{Map|winner=1|map=Invader}}
+          |map3={{Map|winner=1|map=Apocalypse}}
+          |map4={{Map|winner=1|map=Neo Dark Origin}}
+          |map5={{Map|winner=1|map=Shooting Brake}}}}
+        |R1M2={{Match|bestof=9
+          |opponent1={{1Opponent|Bonyth|advantage=1}}
+          |opponent2={{1Opponent|Dewalt}}
+          |map1={{Map|winner=1|map=A}}|map2={{Map|winner=2|map=B}}
+          |map3={{Map|winner=2|map=C}}|map4={{Map|winner=2|map=D}}
+          |map5={{Map|winner=2|map=E}}|map6={{Map|winner=1|map=F}}
+          |map7={{Map|winner=1|map=G}}|map8={{Map|winner=1|map=H}}}}
+        }}
+        """)
+
+      assert result.skipped == []
+      assert [mihu, bonyth] = result.matches
+      assert {mihu.score1, mihu.score2, mihu.winner, length(mihu.games)} == {5, 1, 1, 5}
+      # Four maps each: the advantage decides it.
+      assert {bonyth.score1, bonyth.score2, bonyth.winner, length(bonyth.games)} == {5, 4, 1, 8}
+      refute Enum.any?(mihu.games ++ bonyth.games, & &1.inferred)
+    end
+
+    test "parse_page/1 keeps a declared winner when the listed maps are tied and no score is stated" do
+      result =
+        page("""
+        {{Bracket|id=T
+        |R1M1={{Match|winner=1|opponent1={{1Opponent|A}}|opponent2={{1Opponent|B}}
+          |map1={{Map|map=X|winner=1}}|map2={{Map|map=Y|winner=2}}}}
+        }}
+        """)
+
+      assert [%{winner: 1, score1: 1, score2: 1}] = result.matches
     end
 
     test "parse_page/1 reads 1v1Opponent as a solo opponent" do

@@ -262,6 +262,18 @@ defmodule Broodwar.Ingestion.Match2Test do
       assert [%{key: "F_R1M1", reason: :contradictory_result}] = result.skipped
     end
 
+    test "parse_page/1 skips a score-only series whose declared winner lost on score" do
+      result =
+        page("""
+        {{Bracket|id=F
+        |R1M1={{Match|winner=1|opponent1={{SoloOpponent|name=A|score=0}}|opponent2={{SoloOpponent|name=B|score=2}}}}
+        }}
+        """)
+
+      assert result.matches == []
+      assert [%{reason: :contradictory_result}] = result.skipped
+    end
+
     test "parse_page/1 reads 1v1Opponent as a solo opponent" do
       result =
         page("""

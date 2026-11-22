@@ -483,7 +483,6 @@ defmodule Broodwar.Ingestion.Match2 do
     end
   end
 
-  defp contradicts?([], _declared, _tally), do: false
   defp contradicts?(_games, nil, _tally), do: false
   defp contradicts?(_games, declared, tally), do: tally not in [nil, declared]
 

@@ -131,6 +131,26 @@ defmodule Broodwar.Ingestion.MatchIngest do
      }}
   end
 
+  # The part of `tab` below this page, or nil if it belongs elsewhere.
+  # Renamed pages keep tab links under their old, shorter title
+  # ("2010 Korean Air OSL/…" on "2010 Korean Air OSL Season 1"), so a
+  # top-level page also owns sub-pages of a title it starts with.
+  defp own_subpage(tab, own, prefix) do
+    if String.starts_with?(tab, prefix),
+      do: String.replace_prefix(tab, prefix, ""),
+      else: renamed_subpage(tab, own)
+  end
+
+  defp renamed_subpage(tab, own) do
+    with [base, rest] <- String.split(tab, "/", parts: 2),
+         false <- String.contains?(own, "/"),
+         true <- String.length(base) >= 8 and String.starts_with?(own, base) do
+      rest
+    else
+      _ -> nil
+    end
+  end
+
   # A bracket shown on the overview and again on a sub-page has the same
   # Match2 ids on both. Keep the copy that was ingested first.
   defp drop_duplicates(parsed, _title, nil), do: parsed
@@ -162,11 +182,10 @@ defmodule Broodwar.Ingestion.MatchIngest do
       Enum.filter(tabs, fn tab ->
         tab = String.downcase(tab)
 
-        String.starts_with?(tab, prefix) and
-          not Enum.any?(
-            @non_result_tabs,
-            &String.contains?(String.replace_prefix(tab, prefix, ""), &1)
-          )
+        case own_subpage(tab, own, prefix) do
+          nil -> false
+          rest -> not Enum.any?(@non_result_tabs, &String.contains?(rest, &1))
+        end
       end)
 
     transcluded =

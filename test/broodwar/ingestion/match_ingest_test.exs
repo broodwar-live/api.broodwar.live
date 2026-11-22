@@ -222,6 +222,33 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
       assert Enum.all?(Repo.all(Match), &(&1.tournament_id == tournament.id))
     end
 
+    test "ingests tab sub-pages that still use the page's old, shorter title" do
+      overview = """
+      {{tabs static|name1=Overview|link1=2010 Korean Air OSL|name2=Bracket|link2=2010 Korean Air OSL/Elimination Bracket}}
+      {{Infobox league|name=Korean Air OSL|sdate=2010-02-03}}
+      """
+
+      pages = %{
+        "2010 Korean Air OSL Season 1" => overview,
+        "2010 Korean Air OSL/Elimination Bracket" => @ro16
+      }
+
+      assert {:ok, [main, _sub]} =
+               MatchIngest.ingest_page("2010 Korean Air OSL Season 1", fetch: fetch(pages))
+
+      assert main.subpages == ["2010 Korean Air OSL/Elimination Bracket"]
+    end
+
+    test "does not follow tabs to sibling seasons" do
+      overview = """
+      {{tabs static|name1=21|link1=ASL/21|name2=22|link2=ASL/22|name3=Wild Card|link3=ASL/22/Qualifier}}
+      {{Infobox league|name=ASL Season 22|sdate=2026-08-17}}
+      """
+
+      {:ok, summary} = MatchIngest.ingest_wikitext("ASL/22", 1, overview)
+      assert summary.subpages == ["ASL/22/Qualifier"]
+    end
+
     test "stops on a fetch error other than a missing sub-page" do
       fetch = fn
         "2007 Daum OSL" -> {:ok, %{title: "2007 Daum OSL", revision_id: 7, content: @overview}}

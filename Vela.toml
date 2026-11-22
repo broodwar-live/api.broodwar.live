@@ -1,0 +1,47 @@
+# Deployment manifest for vela (https://github.com/raskell-io/vela).
+# `vela deploy` uploads the committed source, builds the release on the
+# server and swaps it in. Secrets (SECRET_KEY_BASE, ADMIN_API_KEY, and the
+# optional stream credentials) live on the server: `vela secret set broodwar-api KEY=value`.
+
+[app]
+name = "broodwar-api"
+domain = "api.broodwar.live"
+
+[build]
+remote = true
+command = """
+set -e
+export PATH="/root/.local/bin:$PATH"
+source /root/.cargo/env
+
+# The server's global mise tools provide Erlang and Elixir.
+rm -f mise.toml .mise.toml
+eval "$(/root/.local/bin/mise activate bash)"
+
+mix local.hex --force && mix local.rebar --force
+mix deps.get --only prod
+# Rustler builds the replay parser NIF (native/replay_parser) during compile.
+mix compile
+mix release --overwrite
+cp -r _build/prod/rel/broodwar/* .
+"""
+
+[build.env]
+MIX_ENV = "prod"
+
+[deploy]
+# The server address is not committed: pass it with `vela deploy --server user@host`.
+type = "beam"
+binary = "bin/broodwar"
+health = "/api/health"
+# One SQLite file: never run two instances against it.
+strategy = "sequential"
+drain = 10
+
+[env]
+PHX_SERVER = "true"
+PHX_HOST = "api.broodwar.live"
+DATABASE_PATH = "${data_dir}/broodwar.db"
+# api.broodwar.live is proxied by Cloudflare, which passes the real client IP here.
+CLIENT_IP_HEADER = "cf-connecting-ip"
+STATIC_SITE_URL = "https://broodwar.live"

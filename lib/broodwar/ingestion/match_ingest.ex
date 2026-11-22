@@ -56,10 +56,11 @@ defmodule Broodwar.Ingestion.MatchIngest do
   @spec ingest_page(String.t(), keyword()) :: {:ok, [summary()]} | {:error, term()}
   def ingest_page(title, opts \\ []) do
     fetch = Keyword.get(opts, :fetch, &Liquipedia.get_page_revision/1)
+    titles = [resolve_titles: Keyword.get(opts, :resolve_titles, &Liquipedia.resolve_titles/1)]
 
     with {:ok, page} <- fetch.(title),
-         {:ok, summary} <- ingest_wikitext(page.title, page.revision_id, page.content) do
-      parent = [tournament_page: page.title, start_date: summary.start_date]
+         {:ok, summary} <- ingest_wikitext(page.title, page.revision_id, page.content, titles) do
+      parent = [tournament_page: page.title, start_date: summary.start_date] ++ titles
 
       summary.subpages
       |> Enum.reduce_while({:ok, [summary]}, &ingest_subpage(&1, &2, fetch, parent))
@@ -73,8 +74,10 @@ defmodule Broodwar.Ingestion.MatchIngest do
   defp ingest_subpage(title, {:ok, acc}, fetch, parent) do
     case fetch.(title) do
       {:ok, p} ->
-        {:ok, summary} = ingest_wikitext(p.title, p.revision_id, p.content, parent)
-        {:cont, {:ok, [summary | acc]}}
+        case ingest_wikitext(p.title, p.revision_id, p.content, parent) do
+          {:ok, summary} -> {:cont, {:ok, [summary | acc]}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
 
       {:error, :page_not_found} ->
         {:cont, {:ok, acc}}
@@ -90,12 +93,59 @@ defmodule Broodwar.Ingestion.MatchIngest do
   For a sub-page pass `tournament_page:` (the overview page that owns the
   tournament) and `start_date:` (its infobox start date, the last-resort
   date for undated series).
+
+  `resolve_titles:` is a function like `Liquipedia.resolve_titles/1`. When
+  given, every opponent's page is resolved to its canonical Liquipedia
+  title first and players are matched on it exactly; its failure is the
+  only error this function returns. Without it (tests, offline use)
+  players are matched on the case-insensitive alias key.
   """
-  @spec ingest_wikitext(String.t(), integer(), String.t(), keyword()) :: {:ok, summary()}
+  @spec ingest_wikitext(String.t(), integer(), String.t(), keyword()) ::
+          {:ok, summary()} | {:error, term()}
   def ingest_wikitext(title, revision_id, wikitext, opts \\ []) do
     parsed = Match2.parse_page(wikitext, start_date: opts[:start_date])
+
+    with {:ok, canonical} <- canonical_pages(parsed.matches, opts[:resolve_titles]) do
+      store(title, revision_id, parsed, canonical, opts)
+    end
+  end
+
+  # %{page as written => canonical title}, for pages that exist on Liquipedia.
+  defp canonical_pages(_matches, nil), do: {:ok, %{}}
+
+  defp canonical_pages(matches, resolve) do
+    pages =
+      matches
+      |> Enum.flat_map(&[&1.opponent1.page, &1.opponent2.page])
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.uniq()
+
+    # A title that already is some player's page is canonical by definition.
+    known =
+      Repo.all(from p in Player, where: p.liquipedia_page in ^pages, select: p.liquipedia_page)
+
+    seed = Map.new(known, &{&1, &1})
+
+    (pages -- known)
+    |> Enum.chunk_every(50)
+    |> Enum.reduce_while({:ok, seed}, fn chunk, {:ok, acc} ->
+      case resolve.(chunk) do
+        {:ok, found} -> {:cont, {:ok, Map.merge(acc, found)}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp store(title, revision_id, parsed, canonical, opts) do
     tournament = ensure_tournament(opts[:tournament_page] || title, parsed.infobox)
-    source = %{page: title, revision_id: revision_id, tournament_id: tournament && tournament.id}
+
+    source = %{
+      page: title,
+      revision_id: revision_id,
+      tournament_id: tournament && tournament.id,
+      canonical: canonical
+    }
+
     parsed = drop_duplicates(parsed, title, tournament)
 
     results = Enum.map(parsed.matches, &{&1, upsert(&1, source)})
@@ -197,12 +247,18 @@ defmodule Broodwar.Ingestion.MatchIngest do
   end
 
   @doc """
-  Fills in races for Liquipedia players that have none, from the
-  `race=` field of their player pages, fetched 50 pages per request. Then
-  backfills null races on their series and games.
+  Fills in the races that pages left out. Modern Match2 pages omit races
+  (Liquipedia resolves them from player data), so series and games from
+  them are stored without one.
 
-  Needed because modern Match2 pages omit races (Liquipedia resolves them
-  from player data). Returns `{:ok, updated_player_count}`.
+  For every Liquipedia player with such a series or game, the `race=` field
+  of the player's own page is fetched (50 pages per request) and becomes
+  the player's race, replacing whatever the first page that mentioned the
+  name happened to state: an old page can use the same ID for a different
+  player of another race. The player's race then fills the gaps. Races a
+  page states for a series are never touched.
+
+  Returns `{:ok, looked_up_player_count}`.
   """
   @spec fill_missing_races(keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
   def fill_missing_races(opts \\ []) do
@@ -211,37 +267,65 @@ defmodule Broodwar.Ingestion.MatchIngest do
     players =
       Repo.all(
         from p in Player,
-          where: is_nil(p.race) and not is_nil(p.liquipedia_page),
+          where: not is_nil(p.liquipedia_page),
           where:
-            p.id in subquery(from m in Match, select: m.player_a_id) or
-              p.id in subquery(from m in Match, select: m.player_b_id),
+            p.id in subquery(from m in Match, where: is_nil(m.race_a), select: m.player_a_id) or
+              p.id in subquery(from m in Match, where: is_nil(m.race_b), select: m.player_b_id) or
+              p.id in subquery(from g in Game, where: is_nil(g.race_a), select: g.player_a_id) or
+              p.id in subquery(from g in Game, where: is_nil(g.race_b), select: g.player_b_id),
           order_by: p.id
       )
 
-    players
-    |> Enum.chunk_every(50)
-    |> Enum.reduce_while({:ok, 0}, fn chunk, {:ok, n} ->
-      case fetch.(Enum.map(chunk, & &1.liquipedia_page)) do
-        {:ok, pages} -> {:cont, {:ok, n + apply_races(chunk, pages)}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
+    result =
+      players
+      |> Enum.chunk_every(50)
+      |> Enum.reduce_while({:ok, 0}, fn chunk, {:ok, n} ->
+        case fetch.(Enum.map(chunk, & &1.liquipedia_page)) do
+          {:ok, pages} -> {:cont, {:ok, n + apply_races(chunk, pages)}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+
+    settle_player_races()
+    result
+  end
+
+  # A player's profile race is the one they play most across their series,
+  # not the one the first page that mentioned them happened to state.
+  defp settle_player_races do
+    Repo.query!("""
+    UPDATE players SET race = (
+      SELECT r FROM (
+        SELECT race_a AS r FROM matches WHERE player_a_id = players.id AND race_a IS NOT NULL
+        UNION ALL
+        SELECT race_b FROM matches WHERE player_b_id = players.id AND race_b IS NOT NULL
+      ) GROUP BY r ORDER BY count(*) DESC, r LIMIT 1
+    )
+    WHERE id IN (SELECT player_a_id FROM matches WHERE race_a IS NOT NULL
+                 UNION SELECT player_b_id FROM matches WHERE race_b IS NOT NULL)
+    """)
   end
 
   defp apply_races(players, pages) do
-    players
-    |> Enum.map(fn p ->
-      {p, pages[p.liquipedia_page] && infobox_race(pages[p.liquipedia_page])}
+    Enum.each(players, &apply_race(&1, pages[&1.liquipedia_page]))
+    Enum.count(players, &(pages[&1.liquipedia_page] != nil))
+  end
+
+  defp apply_race(player, page) do
+    page_race = page && infobox_race(page)
+    race = if page_race in ~w(T P Z R), do: page_race, else: player.race
+    if race, do: set_race(player, race)
+  end
+
+  defp set_race(player, race) do
+    Repo.transaction(fn ->
+      if race != player.race do
+        Repo.update_all(where(Player, id: ^player.id), set: [race: race])
+      end
+
+      backfill(Match, player.id, race)
+      backfill(Game, player.id, race)
     end)
-    |> Enum.filter(fn {_p, race} -> race in ~w(T P Z R) end)
-    |> Enum.each(fn {p, race} ->
-      Repo.transaction(fn ->
-        Repo.update_all(where(Player, id: ^p.id), set: [race: race])
-        backfill(Match, p.id, race)
-        backfill(Game, p.id, race)
-      end)
-    end)
-    |> then(fn _ -> Enum.count(players, &(pages[&1.liquipedia_page] != nil)) end)
   end
 
   defp backfill(schema, player_id, race) do
@@ -267,10 +351,26 @@ defmodule Broodwar.Ingestion.MatchIngest do
 
   # -- Series --
 
-  defp upsert(m, source) do
+  # A transaction that reads and then writes fails at once with "Database
+  # busy" if another connection (Oban) wrote in between; no busy timeout
+  # covers that case. The series is simply tried again.
+  @busy_retries 3
+
+  defp upsert(m, source, attempt \\ 1) do
+    case do_upsert(m, source) do
+      {:error, "Database busy" <> _} when attempt < @busy_retries ->
+        Process.sleep(200 * attempt)
+        upsert(m, source, attempt + 1)
+
+      result ->
+        result
+    end
+  end
+
+  defp do_upsert(m, source) do
     Repo.transaction(fn ->
-      with {:ok, pa} <- resolve(m.opponent1),
-           {:ok, pb} <- resolve(m.opponent2),
+      with {:ok, pa} <- resolve(m.opponent1, source.canonical),
+           {:ok, pb} <- resolve(m.opponent2, source.canonical),
            :ok <- distinct_players(pa, pb),
            {:ok, match} <- write_match(m, source, pa, pb) do
         write_games(match, m, source, pa, pb)
@@ -284,8 +384,14 @@ defmodule Broodwar.Ingestion.MatchIngest do
       {:error, Exception.message(e)}
   end
 
-  defp resolve(opponent) do
-    case Identity.resolve_liquipedia(opponent, race: opponent.race) do
+  defp resolve(opponent, canonical) do
+    {opponent, opts} =
+      case canonical[opponent.page] do
+        nil -> {opponent, []}
+        page -> {%{opponent | page: page}, [exact: true]}
+      end
+
+    case Identity.resolve_liquipedia(opponent, [race: opponent.race] ++ opts) do
       {:ok, player} -> {:ok, player}
       {:error, reason} -> {:error, {:player, opponent.page, reason}}
     end
@@ -302,8 +408,10 @@ defmodule Broodwar.Ingestion.MatchIngest do
       player_a_id: pa.id,
       player_b_id: pb.id,
       winner_id: if(m.winner == 1, do: pa.id, else: pb.id),
-      race_a: m.opponent1.race || pa.race,
-      race_b: m.opponent2.race || pb.race,
+      # Only what the page states. Pages that omit races are filled in by
+      # fill_missing_races/1 from the players' own Liquipedia pages.
+      race_a: m.opponent1.race,
+      race_b: m.opponent2.race,
       score_a: m.score1,
       score_b: m.score2,
       best_of: m.best_of,

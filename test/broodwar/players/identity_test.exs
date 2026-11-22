@@ -19,6 +19,30 @@ defmodule Broodwar.Players.IdentityTest do
     assert Repo.aggregate(Player, :count) == 1
   end
 
+  test "resolve_liquipedia/2 with exact: true keeps pages that differ only by case apart" do
+    {:ok, terran} = Identity.resolve_liquipedia(%{page: "SoulKey", name: "SoulKey"}, exact: true)
+    {:ok, zerg} = Identity.resolve_liquipedia(%{page: "Soulkey", name: "Soulkey"}, exact: true)
+
+    assert terran.id != zerg.id
+
+    assert {:ok, %{id: id}} =
+             Identity.resolve_liquipedia(%{page: "Soulkey", name: "soulkey"}, exact: true)
+
+    assert id == zerg.id
+  end
+
+  test "resolve_liquipedia/2 with exact: true names the player after the page, not the written ID" do
+    assert {:ok, %{name: "Soulkey"}} =
+             Identity.resolve_liquipedia(%{page: "Soulkey", name: "Neo.G_SoulKey"}, exact: true)
+
+    assert {:ok, %{name: "Larva"}} =
+             Identity.resolve_liquipedia(%{page: "Larva (Player)", name: "Larva"}, exact: true)
+
+    # The plain name is taken: fall back to the full title.
+    assert {:ok, %{name: "Larva (Zerg)"}} =
+             Identity.resolve_liquipedia(%{page: "Larva (Zerg)", name: "Larva"}, exact: true)
+  end
+
   test "resolve_liquipedia/2 adopts an unlinked player with a matching alias" do
     {:ok, p} = Repo.insert(Player.changeset(%Player{}, %{name: "이영호"}))
     Identity.add_alias(p, "Flash", "profile")

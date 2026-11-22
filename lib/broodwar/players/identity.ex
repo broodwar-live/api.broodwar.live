@@ -38,6 +38,13 @@ defmodule Broodwar.Players.Identity do
     3. otherwise a new player is created from the Liquipedia identity.
 
   Several candidates at step 1 or 2 is `{:error, {:ambiguous, players}}`.
+
+  With `exact: true`, `page` is a canonical Liquipedia title (redirects
+  already followed) and step 1 matches it exactly. Liquipedia titles are
+  case-sensitive after the first letter, and `SoulKey` and `Soulkey` are
+  two different players. Without it (the page does not exist on
+  Liquipedia, so there is nothing canonical to compare) step 1 falls back
+  to the case-insensitive alias key.
   """
   @spec resolve_liquipedia(
           %{required(:page) => String.t(), required(:name) => String.t()},
@@ -47,7 +54,12 @@ defmodule Broodwar.Players.Identity do
   def resolve_liquipedia(%{page: page, name: name}, opts \\ []) do
     race = opts[:race]
 
-    case players_by_alias([page], source: "liquipedia") do
+    linked =
+      if opts[:exact],
+        do: Repo.all(from p in Player, where: p.liquipedia_page == ^page, order_by: p.id),
+        else: players_by_alias([page], source: "liquipedia")
+
+    case linked do
       [player] ->
         {:ok, maybe_set_race(player, race)}
 
@@ -58,7 +70,7 @@ defmodule Broodwar.Players.Identity do
         case unlinked_players_by_alias([page, name]) do
           [player] -> adopt(player, page, name, race)
           [_ | _] = many -> {:error, {:ambiguous, many}}
-          [] -> create_from_liquipedia(page, name, race)
+          [] -> create_from_liquipedia(page, name, race, opts[:exact])
         end
     end
   end
@@ -143,8 +155,16 @@ defmodule Broodwar.Players.Identity do
     end
   end
 
-  defp create_from_liquipedia(page, name, race) do
-    display = Enum.find([name, page], &(not name_taken?(&1)))
+  # A canonical page title is the player's current ID ("Soulkey"), while the
+  # name written on an old page is often a team-tagged one ("Neo.G_SoulKey").
+  # Prefer the title, without its disambiguation suffix ("Larva (Player)").
+  defp create_from_liquipedia(page, name, race, exact?) do
+    candidates =
+      if exact?,
+        do: [String.replace(page, ~r/\s+\([^)]*\)$/u, ""), page, name],
+        else: [name, page]
+
+    display = Enum.find(candidates, &(&1 != "" and not name_taken?(&1)))
 
     if display do
       %Player{}

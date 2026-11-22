@@ -116,6 +116,35 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
     assert summary.upserted > 40
   end
 
+  test "fill_missing_races/1 prefers the player page over the race another page stated first" do
+    old = """
+    {{Infobox league|name=2000 Hanaro OSL|sdate=2000-02-16}}
+    {{Matchlist|id=OLD
+    |M1={{Match|opponent1={{SoloOpponent|name=Soulkey|race=t}}|opponent2={{SoloOpponent|name=Grrrr|race=p}}|map1={{Map|map=X|winner=2}}}}
+    }}
+    """
+
+    {:ok, _} = MatchIngest.ingest_wikitext("2000 Hanaro OSL", 1, old)
+    ingest("asl_s17_rev542482.wiki", @asl17, 1)
+
+    fetch = fn titles ->
+      {:ok,
+       titles |> Enum.filter(&(&1 == "Soulkey")) |> Map.new(&{&1, "{{Infobox player|race=z}}"})}
+    end
+
+    assert {:ok, 1} = MatchIngest.fill_missing_races(fetch: fetch)
+    assert Repo.get_by!(Player, liquipedia_page: "Soulkey").race == "Z"
+
+    # The profile race is the one played most, not the first one seen.
+    assert Repo.get_by!(Player, name: "Grrrr").race == "P"
+
+    # The race the old page states for its own series stays.
+    assert Repo.get_by!(Match, source_match_id: "OLD_M1").race_a == "T"
+
+    final = Repo.get_by!(Match, source_match_id: "ASL17R08PO_R3M1")
+    assert final.race_b == "Z"
+  end
+
   test "fill_missing_races/1 sets races from player pages and backfills games" do
     ingest("asl_s17_rev542482.wiki", @asl17, 1)
 
@@ -158,6 +187,9 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
     }}
     """
 
+    # Stands in for Liquipedia.resolve_titles/1: every title exists as written.
+    defp same_titles(titles), do: {:ok, Map.new(titles, &{&1, &1})}
+
     defp fetch(pages) do
       fn title ->
         send(self(), {:fetched, title})
@@ -173,7 +205,10 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
       pages = %{"2007 Daum OSL" => @overview, "2007 Daum OSL/Ro16" => @ro16}
 
       assert {:ok, [overview, ro16]} =
-               MatchIngest.ingest_page("2007 Daum OSL", fetch: fetch(pages))
+               MatchIngest.ingest_page("2007 Daum OSL",
+                 fetch: fetch(pages),
+                 resolve_titles: &same_titles/1
+               )
 
       assert overview.page == "2007 Daum OSL"
       assert overview.subpages == ["2007 Daum OSL/Ro16", "2007 Daum OSL/Gone"]
@@ -197,8 +232,18 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
 
     test "does not store a bracket again when a sub-page repeats it" do
       pages = %{"2007 Daum OSL" => @overview, "2007 Daum OSL/Ro16" => @ro16}
-      {:ok, _} = MatchIngest.ingest_page("2007 Daum OSL", fetch: fetch(pages))
-      {:ok, _} = MatchIngest.ingest_page("2007 Daum OSL", fetch: fetch(pages))
+
+      {:ok, _} =
+        MatchIngest.ingest_page("2007 Daum OSL",
+          fetch: fetch(pages),
+          resolve_titles: &same_titles/1
+        )
+
+      {:ok, _} =
+        MatchIngest.ingest_page("2007 Daum OSL",
+          fetch: fetch(pages),
+          resolve_titles: &same_titles/1
+        )
 
       assert [%{source_page: "2007 Daum OSL"}] =
                Repo.all(from m in Match, where: m.source_match_id == "BR_R1M1")
@@ -215,7 +260,12 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
 
       pages = %{"2007 EVER OSL" => overview, "EVER2007 OSL/Ro16" => @ro16}
 
-      assert {:ok, [main, sub]} = MatchIngest.ingest_page("2007 EVER OSL", fetch: fetch(pages))
+      assert {:ok, [main, sub]} =
+               MatchIngest.ingest_page("2007 EVER OSL",
+                 fetch: fetch(pages),
+                 resolve_titles: &same_titles/1
+               )
+
       assert main.subpages == ["EVER2007 OSL/Ro16"]
       assert sub.upserted == 2
       assert [tournament] = Repo.all(Tournament)
@@ -234,7 +284,10 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
       }
 
       assert {:ok, [main, _sub]} =
-               MatchIngest.ingest_page("2010 Korean Air OSL Season 1", fetch: fetch(pages))
+               MatchIngest.ingest_page("2010 Korean Air OSL Season 1",
+                 fetch: fetch(pages),
+                 resolve_titles: &same_titles/1
+               )
 
       assert main.subpages == ["2010 Korean Air OSL/Elimination Bracket"]
     end
@@ -249,6 +302,54 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
       assert summary.subpages == ["ASL/22/Qualifier"]
     end
 
+    test "keeps players whose pages differ only by case apart" do
+      old = """
+      {{Infobox league|name=2000 Hanaro OSL|sdate=2000-02-16}}
+      {{Matchlist|id=OLD
+      |M1={{Match|opponent1={{SoloOpponent|name=SoulKey|race=t}}|opponent2={{SoloOpponent|name=Grrrr|race=p}}|map1={{Map|map=X|winner=2}}}}
+      }}
+      """
+
+      new = """
+      {{Infobox league|name=ASL Season 22|sdate=2026-08-17}}
+      {{Matchlist|id=NEW
+      |M1={{Match|opponent1={{1Opponent|Soulkey}}|opponent2={{1Opponent|soma}}|map1={{Map|map=X|winner=1}}}}
+      |M2={{Match|opponent1={{1Opponent|SoulKey (Zerg)}}|opponent2={{1Opponent|soma}}|map1={{Map|map=X|winner=1}}}}
+      }}
+      """
+
+      # "SoulKey (Zerg)" redirects to "Soulkey"; "soma" has no page.
+      resolve = fn titles ->
+        {:ok,
+         titles
+         |> Enum.reject(&(&1 == "soma"))
+         |> Map.new(&{&1, if(&1 == "SoulKey (Zerg)", do: "Soulkey", else: &1)})}
+      end
+
+      pages = %{"2000 Hanaro OSL" => old, "ASL/22" => new}
+      opts = [fetch: fetch(pages), resolve_titles: resolve]
+      {:ok, _} = MatchIngest.ingest_page("2000 Hanaro OSL", opts)
+      {:ok, [summary]} = MatchIngest.ingest_page("ASL/22", opts)
+      assert summary.failed == []
+
+      terran = Repo.get_by!(Player, liquipedia_page: "SoulKey")
+      zerg = Repo.get_by!(Player, liquipedia_page: "Soulkey")
+      assert terran.id != zerg.id
+      assert Repo.aggregate(from(m in Match, where: m.player_a_id == ^zerg.id), :count) == 2
+      assert Repo.aggregate(from(m in Match, where: m.player_a_id == ^terran.id), :count) == 1
+    end
+
+    test "returns the error when titles cannot be resolved" do
+      pages = %{"2007 Daum OSL" => @overview}
+      resolve = fn _titles -> {:error, {:rate_limited, 60}} end
+
+      assert {:error, {:rate_limited, 60}} =
+               MatchIngest.ingest_page("2007 Daum OSL",
+                 fetch: fetch(pages),
+                 resolve_titles: resolve
+               )
+    end
+
     test "stops on a fetch error other than a missing sub-page" do
       fetch = fn
         "2007 Daum OSL" -> {:ok, %{title: "2007 Daum OSL", revision_id: 7, content: @overview}}
@@ -256,7 +357,10 @@ defmodule Broodwar.Ingestion.MatchIngestTest do
       end
 
       assert {:error, {:rate_limited, 60}} =
-               MatchIngest.ingest_page("2007 Daum OSL", fetch: fetch)
+               MatchIngest.ingest_page("2007 Daum OSL",
+                 fetch: fetch,
+                 resolve_titles: &same_titles/1
+               )
     end
   end
 end

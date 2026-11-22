@@ -56,10 +56,11 @@ defmodule Broodwar.Ingestion.MatchIngest do
   @spec ingest_page(String.t(), keyword()) :: {:ok, [summary()]} | {:error, term()}
   def ingest_page(title, opts \\ []) do
     fetch = Keyword.get(opts, :fetch, &Liquipedia.get_page_revision/1)
+    titles = [resolve_titles: Keyword.get(opts, :resolve_titles, &Liquipedia.resolve_titles/1)]
 
     with {:ok, page} <- fetch.(title),
-         {:ok, summary} <- ingest_wikitext(page.title, page.revision_id, page.content) do
-      parent = [tournament_page: page.title, start_date: summary.start_date]
+         {:ok, summary} <- ingest_wikitext(page.title, page.revision_id, page.content, titles) do
+      parent = [tournament_page: page.title, start_date: summary.start_date] ++ titles
 
       summary.subpages
       |> Enum.reduce_while({:ok, [summary]}, &ingest_subpage(&1, &2, fetch, parent))
@@ -73,8 +74,10 @@ defmodule Broodwar.Ingestion.MatchIngest do
   defp ingest_subpage(title, {:ok, acc}, fetch, parent) do
     case fetch.(title) do
       {:ok, p} ->
-        {:ok, summary} = ingest_wikitext(p.title, p.revision_id, p.content, parent)
-        {:cont, {:ok, [summary | acc]}}
+        case ingest_wikitext(p.title, p.revision_id, p.content, parent) do
+          {:ok, summary} -> {:cont, {:ok, [summary | acc]}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
 
       {:error, :page_not_found} ->
         {:cont, {:ok, acc}}
@@ -90,12 +93,59 @@ defmodule Broodwar.Ingestion.MatchIngest do
   For a sub-page pass `tournament_page:` (the overview page that owns the
   tournament) and `start_date:` (its infobox start date, the last-resort
   date for undated series).
+
+  `resolve_titles:` is a function like `Liquipedia.resolve_titles/1`. When
+  given, every opponent's page is resolved to its canonical Liquipedia
+  title first and players are matched on it exactly; its failure is the
+  only error this function returns. Without it (tests, offline use)
+  players are matched on the case-insensitive alias key.
   """
-  @spec ingest_wikitext(String.t(), integer(), String.t(), keyword()) :: {:ok, summary()}
+  @spec ingest_wikitext(String.t(), integer(), String.t(), keyword()) ::
+          {:ok, summary()} | {:error, term()}
   def ingest_wikitext(title, revision_id, wikitext, opts \\ []) do
     parsed = Match2.parse_page(wikitext, start_date: opts[:start_date])
+
+    with {:ok, canonical} <- canonical_pages(parsed.matches, opts[:resolve_titles]) do
+      store(title, revision_id, parsed, canonical, opts)
+    end
+  end
+
+  # %{page as written => canonical title}, for pages that exist on Liquipedia.
+  defp canonical_pages(_matches, nil), do: {:ok, %{}}
+
+  defp canonical_pages(matches, resolve) do
+    pages =
+      matches
+      |> Enum.flat_map(&[&1.opponent1.page, &1.opponent2.page])
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.uniq()
+
+    # A title that already is some player's page is canonical by definition.
+    known =
+      Repo.all(from p in Player, where: p.liquipedia_page in ^pages, select: p.liquipedia_page)
+
+    seed = Map.new(known, &{&1, &1})
+
+    (pages -- known)
+    |> Enum.chunk_every(50)
+    |> Enum.reduce_while({:ok, seed}, fn chunk, {:ok, acc} ->
+      case resolve.(chunk) do
+        {:ok, found} -> {:cont, {:ok, Map.merge(acc, found)}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp store(title, revision_id, parsed, canonical, opts) do
     tournament = ensure_tournament(opts[:tournament_page] || title, parsed.infobox)
-    source = %{page: title, revision_id: revision_id, tournament_id: tournament && tournament.id}
+
+    source = %{
+      page: title,
+      revision_id: revision_id,
+      tournament_id: tournament && tournament.id,
+      canonical: canonical
+    }
+
     parsed = drop_duplicates(parsed, title, tournament)
 
     results = Enum.map(parsed.matches, &{&1, upsert(&1, source)})
@@ -283,8 +333,8 @@ defmodule Broodwar.Ingestion.MatchIngest do
 
   defp upsert(m, source) do
     Repo.transaction(fn ->
-      with {:ok, pa} <- resolve(m.opponent1),
-           {:ok, pb} <- resolve(m.opponent2),
+      with {:ok, pa} <- resolve(m.opponent1, source.canonical),
+           {:ok, pb} <- resolve(m.opponent2, source.canonical),
            :ok <- distinct_players(pa, pb),
            {:ok, match} <- write_match(m, source, pa, pb) do
         write_games(match, m, source, pa, pb)
@@ -298,8 +348,14 @@ defmodule Broodwar.Ingestion.MatchIngest do
       {:error, Exception.message(e)}
   end
 
-  defp resolve(opponent) do
-    case Identity.resolve_liquipedia(opponent, race: opponent.race) do
+  defp resolve(opponent, canonical) do
+    {opponent, opts} =
+      case canonical[opponent.page] do
+        nil -> {opponent, []}
+        page -> {%{opponent | page: page}, [exact: true]}
+      end
+
+    case Identity.resolve_liquipedia(opponent, [race: opponent.race] ++ opts) do
       {:ok, player} -> {:ok, player}
       {:error, reason} -> {:error, {:player, opponent.page, reason}}
     end

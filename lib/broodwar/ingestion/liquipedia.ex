@@ -129,6 +129,42 @@ defmodule Broodwar.Ingestion.Liquipedia do
     end
   end
 
+  @doc """
+  Resolves page titles to their canonical titles (normalisation and
+  redirects followed), 1 to 50 per request, without fetching content.
+  Returns `{:ok, %{requested_title => canonical_title}}`; titles with no
+  page are left out.
+
+  Titles are case-sensitive after the first letter: `SoulKey` and `Soulkey`
+  are different pages, and different players.
+  """
+  @spec resolve_titles([String.t()]) :: {:ok, %{String.t() => String.t()}} | {:error, term()}
+  def resolve_titles(titles) when length(titles) in 1..50 do
+    params = %{action: "query", titles: Enum.join(titles, "|"), redirects: 1, format: "json"}
+
+    with {:ok, %{"query" => query}} <- api_request(params) do
+      renames =
+        Map.new((query["normalized"] || []) ++ (query["redirects"] || []), fn r ->
+          {r["from"], r["to"]}
+        end)
+
+      existing =
+        for {_id, %{"title" => title} = page} <- query["pages"] || %{},
+            not Map.has_key?(page, "missing") and not Map.has_key?(page, "invalid"),
+            into: MapSet.new(),
+            do: title
+
+      found =
+        for title <- titles,
+            canonical = follow(title, renames, 3),
+            MapSet.member?(existing, canonical),
+            into: %{},
+            do: {title, canonical}
+
+      {:ok, found}
+    end
+  end
+
   defp follow(title, _renames, 0), do: title
 
   defp follow(title, renames, hops) do

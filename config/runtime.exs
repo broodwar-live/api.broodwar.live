@@ -48,7 +48,10 @@ if config_env() == :prod do
     journal_mode: :wal,
     # Ingestion and Oban write concurrently; wait for the lock instead of
     # failing a series with "Database busy".
-    busy_timeout: 15_000
+    busy_timeout: 15_000,
+    # Take the write lock when a transaction starts: a read that later
+    # tries to write fails at once with "Database busy".
+    default_transaction_mode: :immediate
 
   secret_key_base =
     System.get_env("SECRET_KEY_BASE") ||

@@ -28,6 +28,23 @@ defmodule BroodwarWeb.Api.PlayerControllerTest do
       assert player["race"] == "terran"
     end
 
+    test "filters by liquipedia_page, ignoring case and underscores", %{conn: conn} do
+      create_player(%{name: "Flash", liquipedia_page: "Flash"})
+      create_player(%{name: "Stork", liquipedia_page: "Stork (Korean player)"})
+
+      conn = get(conn, ~p"/api/players?liquipedia_page=stork_(Korean_player)")
+      assert %{"data" => [player]} = json_response(conn, 200)
+      assert player["name"] == "Stork"
+      assert player["liquipedia_page"] == "Stork (Korean player)"
+    end
+
+    test "filters by liquipedia_page with no match returns an empty list", %{conn: conn} do
+      create_player(%{name: "Flash", liquipedia_page: "Flash"})
+
+      conn = get(conn, ~p"/api/players?liquipedia_page=Nobody")
+      assert %{"data" => []} = json_response(conn, 200)
+    end
+
     test "filters by race", %{conn: conn} do
       create_player(%{name: "Flash", race: "T"})
       create_player(%{name: "Bisu", race: "P"})

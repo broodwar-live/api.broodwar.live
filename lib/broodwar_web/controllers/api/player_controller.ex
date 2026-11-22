@@ -13,6 +13,7 @@ defmodule BroodwarWeb.Api.PlayerController do
       |> maybe_put(:race, params["race"])
       |> maybe_put(:status, params["status"])
       |> maybe_put(:search, params["search"])
+      |> maybe_put(:liquipedia_page, params["liquipedia_page"])
 
     pagination_opts = parse_pagination(params)
 

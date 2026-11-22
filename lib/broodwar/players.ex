@@ -13,6 +13,7 @@ defmodule Broodwar.Players do
     |> maybe_filter_race(opts[:race])
     |> maybe_filter_status(opts[:status])
     |> maybe_search(opts[:search])
+    |> maybe_filter_liquipedia_page(opts[:liquipedia_page])
     |> Pagination.paginate(opts)
     |> Repo.all()
   end
@@ -217,6 +218,16 @@ defmodule Broodwar.Players do
       {:ok, value} -> value
       {:error, _} -> nil
     end
+  end
+
+  # Liquipedia titles use spaces; URLs use underscores. Titles are matched
+  # case-insensitively because the wiki itself ignores first-letter case.
+  defp maybe_filter_liquipedia_page(query, nil), do: query
+  defp maybe_filter_liquipedia_page(query, ""), do: query
+
+  defp maybe_filter_liquipedia_page(query, page) do
+    title = page |> String.replace("_", " ") |> String.trim() |> String.downcase()
+    where(query, [p], fragment("lower(?)", p.liquipedia_page) == ^title)
   end
 
   defp maybe_search(query, nil), do: query

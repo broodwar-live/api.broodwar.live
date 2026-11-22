@@ -32,7 +32,8 @@ defmodule BroodwarWeb.Api.JSON do
       age: Player.age(p),
       team: p.team,
       status: p.status,
-      image_url: image_url(p.image_url)
+      image_url: image_url(p.image_url),
+      liquipedia_page: p.liquipedia_page
     }
   end
 

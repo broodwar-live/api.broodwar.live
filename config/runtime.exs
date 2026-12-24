@@ -66,8 +66,6 @@ if config_env() == :prod do
 
   config :broodwar, :static_site_url, System.get_env("STATIC_SITE_URL", "https://broodwar.live")
 
-  config :broodwar, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
-
   config :broodwar, BroodwarWeb.Endpoint,
     url: [host: host, port: 443, scheme: "https"],
     http: [

@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://elixir-lang.org/">
-    <img alt="Elixir" src="https://img.shields.io/badge/Elixir-1.18+-4B275F?logo=elixir&logoColor=white&style=for-the-badge">
+    <img alt="Elixir" src="https://img.shields.io/badge/Elixir-1.19-4B275F?logo=elixir&logoColor=white&style=for-the-badge">
   </a>
   <a href="https://www.phoenixframework.org/">
     <img alt="Phoenix" src="https://img.shields.io/badge/Phoenix-1.8-FD4F00?logo=phoenixframework&logoColor=white&style=for-the-badge">
@@ -122,7 +122,7 @@ The static site hosts player photos under `https://broodwar.live/images/players/
 
 ## Development
 
-Prerequisites: Elixir 1.18+ / OTP 27+, Rust stable (Rustler compiles the NIF during `mix compile`).
+Prerequisites: Elixir 1.19.5 on OTP 28 (pinned in `.tool-versions`, which mise and CI read), Rust stable (Rustler compiles the NIF during `mix compile`).
 
 ```bash
 mix setup            # deps, create + migrate SQLite DB, seeds

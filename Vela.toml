@@ -14,8 +14,10 @@ set -e
 export PATH="/root/.local/bin:$PATH"
 source /root/.cargo/env
 
-# The server's global mise tools provide Erlang and Elixir.
-rm -f mise.toml .mise.toml
+# The server's global mise tools provide Erlang and Elixir (1.19.5 on
+# OTP 28 in December 2026; .tool-versions pins CI and local builds to the
+# same). Remove the version files so mise uses the global tools.
+rm -f mise.toml .mise.toml .tool-versions
 eval "$(/root/.local/bin/mise activate bash)"
 
 mix local.hex --force && mix local.rebar --force

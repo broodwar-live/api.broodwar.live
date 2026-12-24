@@ -118,7 +118,7 @@ fn encode_replay<'a>(env: Env<'a>, replay: &replay_core::Replay) -> NifResult<Te
         .map(|p| (p.player_id, p.race))
         .collect();
     let classifications: Vec<Term> =
-        replay_core::classify::classify_all(&replay.build_order, &players_for_classify)
+        replay_core::classify::classify_all(&replay.production, &players_for_classify)
             .iter()
             .map(|c| encode_classification(env, c))
             .collect::<NifResult<_>>()?;

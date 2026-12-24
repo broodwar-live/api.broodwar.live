@@ -21,11 +21,14 @@ defmodule Broodwar.ReplayStatsTest do
     assert Replays.validate_format("hello") == {:error, :invalid_format}
   end
 
+  # adultrabbit (Zerg) starts the Spawning Pool at 12 supply after 91 s and
+  # morphs a Lair at 199 s. Parsers before bw-engine e1ea846 read the raw
+  # build order and called this a 4/5 Pool.
   test "list_openings/1 with race filter aggregates from columns" do
-    assert [%{tag: "4pool", race: "Z", games: 1, wins: 1, matchups: %{"PvZ" => 1}} = opening] =
+    assert [%{tag: "12pool", race: "Z", games: 1, wins: 1, matchups: %{"PvZ" => 1}} = opening] =
              BuildsContext.list_openings(race: "Z")
 
-    assert opening.name == "4/5 Pool"
+    assert opening.name == "12 Pool → Lair"
     assert BuildsContext.list_openings(race: "T") == []
     assert BuildsContext.list_openings(matchup: "TvT") == []
   end
@@ -34,7 +37,7 @@ defmodule Broodwar.ReplayStatsTest do
     stats = Players.compute_replay_stats("adultrabbit")
 
     assert stats.replay_count == 1
-    assert [%{tag: "4pool", count: 1}] = stats.openings
+    assert [%{tag: "12pool", count: 1}] = stats.openings
     assert [%{matchup: "PvZ", wins: 1, losses: 0}] = stats.matchup_winrates
     assert is_map(stats.skill_profile)
   end

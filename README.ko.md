@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://elixir-lang.org/">
-    <img alt="Elixir" src="https://img.shields.io/badge/Elixir-1.18+-4B275F?logo=elixir&logoColor=white&style=for-the-badge">
+    <img alt="Elixir" src="https://img.shields.io/badge/Elixir-1.19-4B275F?logo=elixir&logoColor=white&style=for-the-badge">
   </a>
   <a href="https://www.phoenixframework.org/">
     <img alt="Phoenix" src="https://img.shields.io/badge/Phoenix-1.8-FD4F00?logo=phoenixframework&logoColor=white&style=for-the-badge">
@@ -95,7 +95,7 @@ POST /api/admin/replays/:id/rate     # Bearer ADMIN_API_KEY: 기존 리플레이
 
 ## 개발
 
-필수 조건: Elixir 1.18+ / OTP 27+, Rust stable (`mix compile` 시 Rustler가 NIF를 컴파일).
+필수 조건: Elixir 1.19.5 / OTP 28 (`.tool-versions`에 고정, mise와 CI가 읽음), Rust stable (`mix compile` 시 Rustler가 NIF를 컴파일).
 
 ```bash
 mix setup            # 의존성, SQLite DB 생성 + 마이그레이션, 시드

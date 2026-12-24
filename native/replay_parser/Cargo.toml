@@ -9,5 +9,5 @@ path = "src/lib.rs"
 crate-type = ["cdylib"]
 
 [dependencies]
-rustler = "0.36"
-replay-core = { git = "https://github.com/broodwar-live/bw-engine.git", rev = "6a9fb2bca21bbc0fe0bf6dedefcca05c44246ba6" }
+rustler = "0.38"
+replay-core = { git = "https://github.com/broodwar-live/bw-engine.git", rev = "e1ea846725e2da55eafee8072338977049d19f9b" }

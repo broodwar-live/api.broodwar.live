@@ -12,7 +12,6 @@ defmodule Broodwar.Application do
       Broodwar.Repo,
       {Ecto.Migrator,
        repos: Application.fetch_env!(:broodwar, :ecto_repos), skip: skip_migrations?()},
-      {DNSCluster, query: Application.get_env(:broodwar, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Broodwar.PubSub},
       {Oban, Application.fetch_env!(:broodwar, Oban)},
       Broodwar.Cache,

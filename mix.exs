@@ -32,16 +32,15 @@ defmodule Broodwar.MixProject do
 
   defp deps do
     [
-      {:phoenix, "~> 1.8.5"},
+      {:phoenix, "~> 1.8.19"},
       {:phoenix_ecto, "~> 4.5"},
       {:ecto_sql, "~> 3.13"},
       {:ecto_sqlite3, ">= 0.0.0"},
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:jason, "~> 1.2"},
-      {:dns_cluster, "~> 0.2.0"},
       {:bandit, "~> 1.5"},
-      {:rustler, "~> 0.36.0"},
+      {:rustler, "~> 0.38.0"},
       {:req, "~> 0.5"},
       {:oban, "~> 2.19"},
       {:hammer, "~> 7.0"},

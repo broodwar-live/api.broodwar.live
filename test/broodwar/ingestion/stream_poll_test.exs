@@ -1,7 +1,7 @@
 defmodule Broodwar.Ingestion.StreamPollTest do
   use Broodwar.DataCase
 
-  use Oban.Testing, repo: Broodwar.Repo
+  use Oban.Testing, repo: Broodwar.Repo, notifier: Oban.Notifiers.PG
 
   import ExUnit.CaptureLog
 

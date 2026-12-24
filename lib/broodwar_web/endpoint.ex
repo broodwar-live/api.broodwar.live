@@ -12,7 +12,7 @@ defmodule BroodwarWeb.Endpoint do
   # Replay uploads are capped at 5 MiB in Broodwar.Replays; the multipart
   # limit leaves headroom for form overhead. Other bodies stay small.
   plug Plug.Parsers,
-    parsers: [:urlencoded, {:multipart, length: 6_000_000}, :json],
+    parsers: [:urlencoded, {:multipart, length: 6_000_000, file_length: 6_000_000}, :json],
     length: 1_000_000,
     pass: ["*/*"],
     json_decoder: Phoenix.json_library()

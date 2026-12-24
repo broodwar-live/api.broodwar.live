@@ -1,10 +1,15 @@
 🇺🇸 [English](README.md)
 
-<div align="center">
+<p align="center">
+  <a href="https://github.com/broodwar-live/api.broodwar.live/blob/main/README.ko.md#api">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.png">
+      <img alt="api.broodwar.live: matches and ratings, as JSON" src=".github/assets/banner-light.png" width="100%">
+    </picture>
+  </a>
+</p>
 
-<h1 align="center">
-  broodwar.live
-</h1>
+<div align="center">
 
 <p align="center">
   <em>broodwar.live의 JSON API — 스타크래프트: Brood War 커뮤니티 플랫폼.</em><br>
@@ -41,7 +46,7 @@
 
 ## API
 
-모든 엔드포인트는 `/api` 아래에 있으며 [API 규칙](https://github.com/broodwar-live/.claude/blob/main/rules/api.md)을 따릅니다. 오류 형식은 `{"error": {"code": "NOT_FOUND", "message": "..."}}`입니다. 목록은 `?page=`, `?per_page=`를 받습니다 (기본 50, 최대 200).
+기본 URL은 `https://api.broodwar.live`이며, 모든 엔드포인트는 `/api` 아래에 있습니다. 오류 형식은 `{"error": {"code": "NOT_FOUND", "message": "..."}}`입니다. 목록은 `?page=`, `?per_page=`를 받습니다 (기본 50, 최대 200).
 
 ```
 GET  /api/health                     # 상태 + DB 확인 (배포 헬스체크)

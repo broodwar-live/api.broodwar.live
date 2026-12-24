@@ -1,10 +1,15 @@
 🇰🇷 [한국어](README.ko.md)
 
-<div align="center">
+<p align="center">
+  <a href="https://github.com/broodwar-live/api.broodwar.live#api">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.png">
+      <img alt="api.broodwar.live: matches and ratings, as JSON" src=".github/assets/banner-light.png" width="100%">
+    </picture>
+  </a>
+</p>
 
-<h1 align="center">
-  broodwar.live
-</h1>
+<div align="center">
 
 <p align="center">
   <em>JSON API for broodwar.live — the StarCraft: Brood War community platform.</em><br>
@@ -42,7 +47,7 @@ What it does:
 
 ## API
 
-All endpoints are under `/api` and follow the [API conventions](https://github.com/broodwar-live/.claude/blob/main/rules/api.md). Errors look like `{"error": {"code": "NOT_FOUND", "message": "..."}}`. Lists take `?page=` and `?per_page=` (default 50, max 200).
+The base URL is `https://api.broodwar.live`, and all endpoints are under `/api`. Errors look like `{"error": {"code": "NOT_FOUND", "message": "..."}}`. Lists take `?page=` and `?per_page=` (default 50, max 200).
 
 ```
 GET  /api/health                     # Liveness + DB check (used by the deploy health check)
